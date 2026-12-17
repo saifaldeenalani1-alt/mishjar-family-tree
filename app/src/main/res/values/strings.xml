@@ -235,7 +235,7 @@
     <string name="settings_title">الإعدادات</string>
     <string name="update_section">تحديثات التطبيق</string>
     <string name="update_auto_check">التحقق التلقائي عن التحديثات</string>
-    <string name="update_auto_check_desc">فحص دوري كل ٦ ساعات وإشعارك عند توفر إصدار جديد.</string>
+    <string name="update_auto_check_desc">فحص دوري في الخلفية وإشعارك عند توفر إصدار جديد.</string>
     <string name="update_check_now">التحقق من التحديثات الآن</string>
     <string name="update_checking">جارٍ التحقق…</string>
     <string name="update_up_to_date">أنت تستخدم أحدث إصدار.</string>

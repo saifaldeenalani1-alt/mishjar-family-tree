@@ -1373,7 +1373,7 @@ class TreePainter(
         val topCol = LevelPalette.blend(botCol, 0xFFFFFFFF.toInt(), if (companion) 0.60f else 0.72f)
         val outerStroke = LevelPalette.strokeFor(level)
         val innerStroke = LevelPalette.innerStrokeFor(level)
-        val textCol = LevelPalette.textColorFor(level)
+        val textCol = if (LevelPalette.luminance(botCol) < 0.58f) 0xFFFFFDF6.toInt() else 0xFF231607.toInt()
 
         if (card.role == LeafRole.TRUNK_FOUNDER) {
             buildCartouchePath(cartouchePath, cx, cy, w, h)

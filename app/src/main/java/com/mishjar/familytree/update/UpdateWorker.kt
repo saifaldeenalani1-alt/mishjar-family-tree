@@ -14,9 +14,9 @@ import kotlinx.coroutines.withContext
 import java.util.concurrent.TimeUnit
 
 /**
- * Periodic background check (every 6 hours while the device is online). When a
- * newer release exists it posts a local notification; the app itself also checks
- * on launch and from the settings dialog.
+ * Periodic background check (hourly while the device is online). When a newer
+ * release exists it posts a local notification; the app itself also checks on
+ * launch and from the settings dialog.
  */
 class UpdateWorker(
     appContext: Context,
@@ -48,7 +48,7 @@ object UpdateScheduler {
             manager.cancelUniqueWork(UNIQUE_WORK)
             return
         }
-        val request = PeriodicWorkRequestBuilder<UpdateWorker>(6, TimeUnit.HOURS)
+        val request = PeriodicWorkRequestBuilder<UpdateWorker>(1, TimeUnit.HOURS)
             .setConstraints(
                 Constraints.Builder()
                     .setRequiredNetworkType(NetworkType.CONNECTED)
