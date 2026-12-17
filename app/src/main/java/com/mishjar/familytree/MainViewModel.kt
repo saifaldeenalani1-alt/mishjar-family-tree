@@ -75,7 +75,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         release == null -> _updateState.value =
                             UpdateState(error = true, manual = manual, lastCheckAt = now)
                         UpdateChecker.isNewer(release.version, BuildConfig.VERSION_NAME) &&
-                            release.version != updatePrefs.skippedVersion ->
+                            (manual || release.version != updatePrefs.skippedVersion) ->
                             _updateState.value = UpdateState(release = release, manual = manual, lastCheckAt = now)
                         else -> _updateState.value = UpdateState(upToDate = true, manual = manual, lastCheckAt = now)
                     }
