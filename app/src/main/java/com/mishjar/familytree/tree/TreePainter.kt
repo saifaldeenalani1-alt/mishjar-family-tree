@@ -1,0 +1,1441 @@
+﻿package com.mishjar.familytree.tree
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapShader
+import android.graphics.Canvas
+import android.graphics.ColorFilter
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.LinearGradient
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
+import android.graphics.RadialGradient
+import android.graphics.RectF
+import android.graphics.Shader
+import android.graphics.Typeface
+import android.text.TextPaint
+import androidx.core.content.res.ResourcesCompat
+import com.mishjar.familytree.R
+import com.mishjar.familytree.data.FamilyTree
+import com.mishjar.familytree.data.TreeStyle
+import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+
+class TreeFonts private constructor(
+    val name: Typeface,
+    val nameRegular: Typeface,
+    val body: Typeface,
+    val bodyMedium: Typeface,
+    val bodyBold: Typeface,
+) {
+    companion object {
+        @Volatile
+        private var instance: TreeFonts? = null
+
+        fun get(context: Context): TreeFonts = instance ?: synchronized(this) {
+            instance ?: TreeFonts(
+                name = ResourcesCompat.getFont(context, R.font.amiri_bold) ?: Typeface.SERIF,
+                nameRegular = ResourcesCompat.getFont(context, R.font.amiri_regular) ?: Typeface.SERIF,
+                body = ResourcesCompat.getFont(context, R.font.tajawal_regular) ?: Typeface.DEFAULT,
+                bodyMedium = ResourcesCompat.getFont(context, R.font.tajawal_medium) ?: Typeface.DEFAULT,
+                bodyBold = ResourcesCompat.getFont(context, R.font.tajawal_bold) ?: Typeface.DEFAULT_BOLD,
+            ).also { instance = it }
+        }
+    }
+}
+
+object TreePalette {
+    const val INK = 0xFF2C1A0C.toInt()
+    const val SUBTITLE = 0xFF4E3722.toInt()
+    const val VERSE = 0xFF3A2513.toInt()
+    const val MUTED = 0xFF6B5338.toInt()
+    const val FAINT = 0xFF8A7254.toInt()
+    const val GOLD = 0xFFB0822E.toInt()
+    const val GOLD_DARK = 0xFF835B18.toInt()
+    const val GREEN = 0xFF194E2A.toInt()
+
+    const val BARK_OUTLINE = 0xFF2B1C0E.toInt()
+    const val BARK_DARK = 0xFF3A2717.toInt()
+    const val BARK_MID = 0xFF594028.toInt()
+    const val BARK_LIT = 0xFF7E5E3D.toInt()
+    const val BARK_HIGHLIGHT = 0xFFB0895A.toInt()
+    const val BARK_FURROW = 0xFF24160B.toInt()
+
+    const val ROOT_TEXT = 0xFFFFF5DB.toInt()
+    const val ROOT_STROKE = 0xFF1C1007.toInt()
+    const val SELECT_GLOW = 0xFFFFD86B.toInt()
+}
+
+private val LINEAGE_CONNECTORS = setOf("بن", "بنت", "ابن", "ابنة")
+private val COMPOUND_PREFIXES = setOf(
+    "عبد", "أبو", "أبي", "أم", "ذو", "آل", "بني", "ابن", "بنت", "أمة", "أمه", "هبة", "منة", "منه"
+)
+private val COMPOUND_SUFFIXES = setOf(
+    "الدين", "الله", "الرحمن", "الإسلام", "الاسلام", "الهدى", "الحق", "الملك", "العزيز",
+    "النبي", "الرسول", "العرب", "الناس", "الزمان", "الدولة", "الفتح", "النصر", "الكريم", "الرحيم"
+)
+
+fun shortArabicLeafName(fullName: String): String {
+    val words = fullName.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+    if (words.isEmpty()) return fullName
+    val connectorIdx = words.indexOfFirst { it in LINEAGE_CONNECTORS }
+    if (connectorIdx >= 1) {
+        return words.subList(0, min(2, connectorIdx)).joinToString(" ")
+    }
+    if (words.size == 2) {
+        return "${words[0]} ${words[1]}"
+    }
+    if (words.size >= 2 && (words[0] in COMPOUND_PREFIXES || words[1] in COMPOUND_SUFFIXES)) {
+        return "${words[0]} ${words[1]}"
+    }
+    return words.first()
+}
+
+/**
+ * Museum-grade painterly poster renderer combining:
+ * - high-res painterly meadow/parchment base artwork + sculpted 3D oak trunk,
+ * - seamless continuous S/J-curved wood limbs emerging from trunk stubs & inline parent crowns,
+ * - transparent watercolor botanical leaf sprites (zero geometric circles/rectangles),
+ * - crisp Arabic calligraphy title, Quranic verse, and founder bark inscription.
+ */
+class TreePainter(
+    private val fonts: TreeFonts,
+    private val artwork: TreeArtwork? = null,
+) {
+
+    private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.CENTER
+        isSubpixelText = true
+    }
+    private val textHaloPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.CENTER
+        style = Paint.Style.STROKE
+        strokeJoin = Paint.Join.ROUND
+        strokeCap = Paint.Cap.ROUND
+        isSubpixelText = true
+    }
+
+    private val polyPath = Path()
+    private val leftEdgePath = Path()
+    private val rightEdgePath = Path()
+    private val litPath = Path()
+    private val furrowPath = Path()
+    private val dstRect = RectF()
+    private val layerBounds = RectF()
+    private val fallbackLeafPath = Path()
+    private val cartouchePath = Path()
+    private val maskPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
+    }
+    // One cached colour filter per (generation level, companion) pair.
+    private val levelFilters = HashMap<Int, ColorMatrixColorFilter>()
+
+    private fun levelFilter(level: Int, companion: Boolean): ColorMatrixColorFilter =
+        levelFilters.getOrPut(level * 2 + if (companion) 1 else 0) {
+            val tint = if (companion) LevelPalette.companionTintFor(level) else LevelPalette.leafTintFor(level)
+            val r = ((tint shr 16) and 0xFF) / 255f
+            val g = ((tint shr 8) and 0xFF) / 255f
+            val b = (tint and 0xFF) / 255f
+            val lr = 0.2126f
+            val lg = 0.7152f
+            val lb = 0.0722f
+            ColorMatrixColorFilter(
+                ColorMatrix(
+                    floatArrayOf(
+                        lr * r, lg * r, lb * r, 0f, 0f,
+                        lr * g, lg * g, lb * g, 0f, 0f,
+                        lr * b, lg * b, lb * b, 0f, 0f,
+                        0f, 0f, 0f, 1f, 0f,
+                    ),
+                ),
+            )
+        }
+
+    private val shaderMatrix = Matrix()
+    private var barkShader: BitmapShader? = null
+    private var canopyKey: Long = Long.MIN_VALUE
+    private var canopy: CanopyGeometry = CanopyGeometry(emptyList(), emptyList())
+
+    fun draw(
+        canvas: Canvas,
+        layout: TreeLayout,
+        tree: FamilyTree? = null,
+        selectedPersonId: String? = null,
+        showShadows: Boolean = true,
+        includePosterFrame: Boolean = true,
+    ) {
+        if (layout.isEmpty) return
+
+        val style = tree?.style ?: layout.style
+
+        // 1. Clean treeless painterly meadow/parchment base & ornate antique gold frame
+        drawPosterBase(canvas, layout, style)
+
+        // 2. Arabic calligraphy title, subtitle & Quranic verse cleanly above crown apex
+        if (includePosterFrame) {
+            drawPosterHeader(canvas, layout, tree, style)
+        }
+
+        if (style.isGeometric) {
+            drawGeometricBackdrop(canvas, layout.geoBackdrop)
+            drawGeometricConnectors(canvas, layout.geoPaths, layout.geoJoints)
+            layout.cards.forEach { card ->
+                drawGeometricCard(
+                    canvas = canvas,
+                    card = card,
+                    selected = card.person.id == selectedPersonId,
+                    showShadow = showShadows,
+                )
+            }
+            if (includePosterFrame && tree != null) {
+                drawDesignerSignature(canvas, layout, tree, style)
+            }
+            return
+        }
+
+        // 3. Dynamic sculpted 3D oak trunk + spreading roots scaled to trunk ancestor count
+        layout.trunkGeometry?.let { trunk ->
+            drawDynamicTrunk(canvas, trunk, style, showShadows = showShadows)
+        }
+
+        // 4. Lineage limbs & spouse stems (zero unused branches, zero empty leaves)
+        layout.limbs.filter { it.softRoot }.forEach { limb ->
+            drawOakLimb(canvas, limb, showShadows = showShadows)
+        }
+        layout.limbs.filter { !it.softRoot }.forEach { limb ->
+            drawOakLimb(canvas, limb, showShadows = showShadows)
+        }
+
+        // 5. Named family member botanical leaves (origin leaves, terminal leaves, companion spouses)
+        layout.cards.forEach { card ->
+            if (card.role != LeafRole.TRUNK_FOUNDER) {
+                drawPersonLeaf(
+                    canvas = canvas,
+                    card = card,
+                    selected = card.person.id == selectedPersonId,
+                    showShadow = showShadows,
+                )
+            }
+        }
+
+        // 6. Auto-fitted ancestor name plaques stacked along the dynamic trunk
+        val trunk = layout.trunkGeometry
+        if (trunk != null) {
+            drawTrunkPlaques(canvas, trunk, selectedPersonId)
+        } else {
+            layout.cards.firstOrNull { it.role == LeafRole.TRUNK_FOUNDER }?.let { founder ->
+                drawFounderOnTrunk(
+                    canvas = canvas,
+                    founder = founder,
+                    spec = layout.spec,
+                    trunkAncestors = layout.trunkAncestors,
+                    selected = founder.person.id == selectedPersonId,
+                )
+            }
+        }
+
+        // 7. Designer signature & name card cleanly placed inside lower-left frame
+        if (includePosterFrame && tree != null) {
+            drawDesignerSignature(canvas, layout, tree, style)
+        }
+    }
+
+    private fun getCanopy(layout: TreeLayout): CanopyGeometry {
+        val key = (layout.treeId.hashCode().toLong() shl 32) xor
+            (layout.style.ordinal.toLong() shl 24) xor
+            (layout.cards.size.toLong() shl 12) xor
+            layout.limbs.size.toLong()
+        if (key != canopyKey) {
+            canopy = CanopyFoliage.generateCanopy(layout)
+            canopyKey = key
+        }
+        return canopy
+    }
+
+    private fun drawPosterBase(canvas: Canvas, layout: TreeLayout, style: TreeStyle) {
+        val pb = layout.posterBounds
+        dstRect.set(pb.left, pb.top, pb.right, pb.bottom)
+        val bmp = artwork?.posterFor(style)
+        if (bmp != null) {
+            bitmapPaint.alpha = 255
+            canvas.drawBitmap(bmp, null, dstRect, bitmapPaint)
+        } else {
+            fillPaint.shader = LinearGradient(
+                0f, pb.top, 0f, pb.bottom,
+                if (style == TreeStyle.MEADOW_SKY) 0xFFCDE5F3.toInt() else 0xFFFBF7EE.toInt(),
+                if (style == TreeStyle.MEADOW_SKY) 0xFF7CA454.toInt() else 0xFFF2E8D2.toInt(),
+                Shader.TileMode.CLAMP,
+            )
+            canvas.drawRect(dstRect, fillPaint)
+            fillPaint.shader = null
+        }
+    }
+
+    private fun drawPosterHeader(
+        canvas: Canvas,
+        layout: TreeLayout,
+        tree: FamilyTree?,
+        style: TreeStyle,
+    ) {
+        val cx = layout.posterBounds.centerX
+        val titleText = tree?.title?.takeIf { it.isNotBlank() } ?: "شجرة العائلة"
+        val descText = tree?.description?.trim().orEmpty()
+        val subtitleColor = if (style == TreeStyle.MEADOW_SKY) TreePalette.SUBTITLE else 0xFF553C26.toInt()
+
+        // Title calligraphy with crisp soft light halo
+        textPaint.typeface = fonts.name
+        textPaint.color = TreePalette.INK
+        val titleSize = fitTextSize(titleText, textPaint, maxWidth = 900f, start = 76f, minSize = 44f)
+        textPaint.textSize = titleSize
+        textHaloPaint.typeface = fonts.name
+        textHaloPaint.textSize = titleSize
+        textHaloPaint.color = 0xCCFFFFFF.toInt()
+        textHaloPaint.strokeWidth = 6f
+        canvas.drawText(titleText, cx, 118f, textHaloPaint)
+        canvas.drawText(titleText, cx, 118f, textPaint)
+
+        // Subtitle description
+        if (descText.isNotEmpty()) {
+            textPaint.typeface = fonts.bodyBold
+            textPaint.color = subtitleColor
+            val descSize = fitTextSize(descText, textPaint, maxWidth = 960f, start = 25f, minSize = 17f)
+            textPaint.textSize = descSize
+            textHaloPaint.typeface = fonts.bodyBold
+            textHaloPaint.textSize = descSize
+            textHaloPaint.color = 0xB8FFFFFF.toInt()
+            textHaloPaint.strokeWidth = 3.5f
+            canvas.drawText(descText, cx, 180f, textHaloPaint)
+            canvas.drawText(descText, cx, 180f, textPaint)
+        }
+
+        // Quranic verse cleanly clearing the top crown
+        val verse = "﴿ يَا أَيُّهَا النَّاسُ إِنَّا خَلَقْنَاكُمْ مِنْ ذَكَرٍ وَأُنْثَىٰ وَجَعَلْنَاكُمْ شُعُوبًا وَقَبَائِلَ لِتَعَارَفُوا ۚ إِنَّ أَكْرَمَكُمْ عِنْدَ اللَّهِ أَتْقَاكُمْ ﴾"
+        val verseY = if (descText.isNotEmpty()) 232f else 196f
+        textPaint.typeface = fonts.nameRegular
+        textPaint.color = TreePalette.VERSE
+        textPaint.alpha = 235
+        val verseSize = fitTextSize(verse, textPaint, maxWidth = 1080f, start = 27f, minSize = 18f)
+        textPaint.textSize = verseSize
+        canvas.drawText(verse, cx, verseY, textPaint)
+        textPaint.alpha = 255
+    }
+
+    private fun drawOakLimb(canvas: Canvas, limb: OakLimb, showShadows: Boolean) {
+        val samples = CanopyFoliage.sampleLimb(limb, stepsPerSeg = 18)
+        if (samples.size < 2) return
+
+        polyPath.reset()
+        leftEdgePath.reset()
+        rightEdgePath.reset()
+        litPath.reset()
+        furrowPath.reset()
+
+        var minX = Float.POSITIVE_INFINITY
+        var maxX = Float.NEGATIVE_INFINITY
+        var minY = Float.POSITIVE_INFINITY
+        var maxY = Float.NEGATIVE_INFINITY
+        var maxHalfW = 0f
+        var avgWidthSum = 0f
+
+        for (i in samples.indices) {
+            val s = samples[i]
+            val dot = s.nx * 0.7f - s.ny * 0.7f
+            val lx = if (dot >= 0f) s.nx else -s.nx
+            val ly = if (dot >= 0f) s.ny else -s.ny
+
+            val pxL = s.x + s.nx * s.halfWidth
+            val pyL = s.y + s.ny * s.halfWidth
+            val pxR = s.x - s.nx * s.halfWidth
+            val pyR = s.y - s.ny * s.halfWidth
+            minX = min(minX, min(pxL, pxR))
+            maxX = max(maxX, max(pxL, pxR))
+            minY = min(minY, min(pyL, pyR))
+            maxY = max(maxY, max(pyL, pyR))
+            maxHalfW = max(maxHalfW, s.halfWidth)
+            avgWidthSum += s.halfWidth * 2f
+
+            if (i == 0) {
+                polyPath.moveTo(pxL, pyL)
+                leftEdgePath.moveTo(pxL, pyL)
+                rightEdgePath.moveTo(pxR, pyR)
+                litPath.moveTo(s.x + lx * s.halfWidth * 0.44f, s.y + ly * s.halfWidth * 0.44f)
+                furrowPath.moveTo(s.x - lx * s.halfWidth * 0.36f, s.y - ly * s.halfWidth * 0.36f)
+            } else {
+                polyPath.lineTo(pxL, pyL)
+                leftEdgePath.lineTo(pxL, pyL)
+                rightEdgePath.lineTo(pxR, pyR)
+                litPath.lineTo(s.x + lx * s.halfWidth * 0.44f, s.y + ly * s.halfWidth * 0.44f)
+                furrowPath.lineTo(s.x - lx * s.halfWidth * 0.36f, s.y - ly * s.halfWidth * 0.36f)
+            }
+        }
+        for (i in samples.indices.reversed()) {
+            val s = samples[i]
+            polyPath.lineTo(s.x - s.nx * s.halfWidth, s.y - s.ny * s.halfWidth)
+        }
+        polyPath.close()
+
+        val avgW = avgWidthSum / samples.size
+        val softFade = limb.softRoot && samples.size >= 4
+        val layerSave = if (softFade) {
+            val pad = maxHalfW + 14f
+            layerBounds.set(minX - pad, minY - pad, maxX + pad, maxY + pad)
+            canvas.saveLayer(layerBounds, null)
+        } else {
+            -1
+        }
+
+        if (showShadows) {
+            canvas.save()
+            canvas.translate(2f, 3.5f)
+            fillPaint.shader = null
+            fillPaint.color = if (limb.softRoot) 0x141C1007 else 0x241C1007
+            canvas.drawPath(polyPath, fillPaint)
+            canvas.restore()
+        }
+
+        // Always reset alpha to full opaque before applying bark shaders (prevents shadow alpha leakage!)
+        fillPaint.alpha = 255
+
+        // Unified 3D sunlit oak bark texture on sturdy boughs (matching trunk grain) + gradient shading
+        val spanX = max(minX + 1f, maxX)
+        val barkBmp = artwork?.oakBarkTexture
+        if (barkBmp != null && avgW >= 11f) {
+            val shader = barkShader ?: BitmapShader(barkBmp, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT).also {
+                barkShader = it
+            }
+            val scale = 180f / barkBmp.width.coerceAtLeast(1)
+            shaderMatrix.setScale(scale, scale)
+            shaderMatrix.postTranslate(minX, minY)
+            shader.setLocalMatrix(shaderMatrix)
+            fillPaint.shader = shader
+            canvas.drawPath(polyPath, fillPaint)
+            val last = samples.last()
+            if (last.halfWidth > 0.8f) {
+                canvas.drawCircle(last.x, last.y, last.halfWidth, fillPaint)
+            }
+
+            fillPaint.shader = LinearGradient(
+                minX, 0f, spanX, 0f,
+                intArrayOf(0x88241408.toInt(), 0x2C4E3520, 0x26C49964, 0x80201106.toInt()),
+                floatArrayOf(0f, 0.36f, 0.68f, 1f),
+                Shader.TileMode.CLAMP,
+            )
+            canvas.drawPath(polyPath, fillPaint)
+            if (last.halfWidth > 0.8f) {
+                canvas.drawCircle(last.x, last.y, last.halfWidth, fillPaint)
+            }
+            fillPaint.shader = null
+        } else {
+            fillPaint.shader = LinearGradient(
+                minX, 0f, spanX, 0f,
+                intArrayOf(TreePalette.BARK_DARK, TreePalette.BARK_MID, TreePalette.BARK_LIT),
+                floatArrayOf(0f, 0.48f, 1f),
+                Shader.TileMode.CLAMP,
+            )
+            canvas.drawPath(polyPath, fillPaint)
+            val last = samples.last()
+            if (last.halfWidth > 0.8f) {
+                canvas.drawCircle(last.x, last.y, last.halfWidth, fillPaint)
+            }
+            fillPaint.shader = null
+        }
+
+        // Stroke only natural side edges (never the flat base/tip caps)
+        strokePaint.color = TreePalette.BARK_OUTLINE
+        strokePaint.alpha = 165
+        strokePaint.strokeWidth = 0.8f
+        canvas.drawPath(leftEdgePath, strokePaint)
+        canvas.drawPath(rightEdgePath, strokePaint)
+
+        // Shaded bark furrow
+        strokePaint.color = TreePalette.BARK_FURROW
+        strokePaint.alpha = 82
+        strokePaint.strokeWidth = min(4.2f, max(0.9f, avgW * 0.11f))
+        canvas.drawPath(furrowPath, strokePaint)
+
+        // Warm sunlit oak bark highlight ridge
+        strokePaint.color = TreePalette.BARK_HIGHLIGHT
+        strokePaint.alpha = 96
+        strokePaint.strokeWidth = min(4.8f, max(1.0f, avgW * 0.13f))
+        canvas.drawPath(litPath, strokePaint)
+
+        if (softFade) {
+            val p0 = samples[0]
+            val pK = samples[min(6, samples.lastIndex)]
+            val dx = pK.x - p0.x
+            val dy = pK.y - p0.y
+            val dirLen = hypot(dx, dy).coerceAtLeast(1f)
+            val totalLen = hypot(samples.last().x - p0.x, samples.last().y - p0.y).coerceAtLeast(1f)
+            val fadeLen = min(96f, min(totalLen * 0.45f, max(64f, totalLen * 0.36f)))
+            val ux = dx / dirLen
+            val uy = dy / dirLen
+            maskPaint.shader = LinearGradient(
+                p0.x, p0.y,
+                p0.x + ux * fadeLen, p0.y + uy * fadeLen,
+                intArrayOf(0x00FFFFFF, 0x55FFFFFF, 0xCCFFFFFF.toInt(), 0xFFFFFFFF.toInt()),
+                floatArrayOf(0f, 0.25f, 0.58f, 1f),
+                Shader.TileMode.CLAMP,
+            )
+            canvas.drawRect(layerBounds, maskPaint)
+            maskPaint.shader = null
+            canvas.restoreToCount(layerSave)
+        }
+
+        strokePaint.alpha = 255
+        fillPaint.alpha = 255
+    }
+
+    private fun drawLeafSprite(
+        canvas: Canvas,
+        bitmap: Bitmap?,
+        stemX: Float,
+        stemY: Float,
+        tiltDeg: Float,
+        heightPx: Float,
+        opacity: Float,
+        showShadow: Boolean,
+        selected: Boolean,
+        fallbackColor: Int,
+        petioleXFrac: Float = 0.5f,
+        colorFilter: ColorFilter? = null,
+    ) {
+        val wPx = heightPx * 0.68f
+        val left = -wPx * petioleXFrac
+        val top = -heightPx * 0.96f
+        val right = left + wPx
+        val bottom = heightPx * 0.04f
+
+        canvas.save()
+        canvas.translate(stemX, stemY)
+        canvas.rotate(tiltDeg)
+
+        if (selected) {
+            fillPaint.shader = null
+            fillPaint.color = 0x55FFD86B
+            dstRect.set(left - 7f, top - 7f, right + 7f, bottom + 7f)
+            canvas.drawOval(dstRect, fillPaint)
+            strokePaint.color = TreePalette.SELECT_GLOW
+            strokePaint.strokeWidth = 3.2f
+            strokePaint.alpha = 235
+            canvas.drawOval(dstRect, strokePaint)
+            strokePaint.alpha = 255
+        }
+
+        if (showShadow) {
+            fillPaint.shader = null
+            fillPaint.color = 0x2E1A210F
+            dstRect.set(left + 3f, top + 5f, right + 1f, bottom + 1f)
+            canvas.drawOval(dstRect, fillPaint)
+            fillPaint.alpha = 255
+        }
+
+        if (bitmap != null) {
+            bitmapPaint.alpha = (opacity * 255).toInt().coerceIn(0, 255)
+            bitmapPaint.colorFilter = colorFilter
+            dstRect.set(left, top, right, bottom)
+            canvas.drawBitmap(bitmap, null, dstRect, bitmapPaint)
+            bitmapPaint.colorFilter = null
+            bitmapPaint.alpha = 255
+        } else {
+            fallbackLeafPath.reset()
+            fallbackLeafPath.moveTo(0f, top)
+            fallbackLeafPath.cubicTo(right * 0.9f, top + heightPx * 0.28f, right, top + heightPx * 0.72f, 0f, bottom)
+            fallbackLeafPath.cubicTo(left, top + heightPx * 0.72f, left * 0.9f, top + heightPx * 0.28f, 0f, top)
+            fallbackLeafPath.close()
+            fillPaint.color = fallbackColor
+            fillPaint.alpha = (opacity * 255).toInt()
+            canvas.drawPath(fallbackLeafPath, fillPaint)
+            fillPaint.alpha = 255
+        }
+
+        canvas.restore()
+    }
+
+    private fun drawPersonLeaf(
+        canvas: Canvas,
+        card: PersonCard,
+        selected: Boolean,
+        showShadow: Boolean,
+    ) {
+        val hPx = card.height
+        val wPx = card.width
+        // One unified colour per generation level (companions keep a lighter shade
+        // of the same hue so couples remain readable as a pair).
+        val level = card.level
+        val companion = card.role == LeafRole.COMPANION_SPOUSE
+        val levelColor = if (companion) LevelPalette.softColorFor(level) else LevelPalette.colorFor(level)
+
+        drawLeafSprite(
+            canvas = canvas,
+            bitmap = artwork?.leafFor(card.role, card.person.gender),
+            stemX = card.stemX,
+            stemY = card.stemY,
+            tiltDeg = card.tiltDegrees,
+            heightPx = hPx,
+            opacity = 1f,
+            showShadow = showShadow,
+            selected = selected,
+            fallbackColor = levelColor,
+            petioleXFrac = leafPetioleXFrac(card.role, card.person.gender),
+            colorFilter = levelFilter(level, companion),
+        )
+
+        val shortName = shortArabicLeafName(card.person.name)
+        val lightText = LevelPalette.luminance(levelColor) < 0.58f
+        val baseTextSize = when {
+            hPx <= 98f * card.leafScale -> 23.0f * card.leafScale
+            shortName.length >= 8 -> 20.0f * card.leafScale
+            shortName.length >= 5 -> 25.0f * card.leafScale
+            else -> 27.5f * card.leafScale
+        }
+        val cosT = kotlin.math.cos(card.tiltAngle.toDouble()).toFloat()
+        val sinT = kotlin.math.sin(card.tiltAngle.toDouble()).toFloat()
+        val horizChordW = (wPx * hPx) / kotlin.math.hypot(hPx * cosT, wPx * sinT).coerceAtLeast(1f)
+        val maxTextW = horizChordW * 0.80f
+
+        textPaint.typeface = fonts.name
+        textPaint.color = if (lightText) 0xFFFFFDF6.toInt() else 0xFF1E1308.toInt()
+        textHaloPaint.typeface = fonts.name
+        textHaloPaint.color = if (lightText) 0xE0122A16.toInt() else 0xDCFFFCEE.toInt()
+
+        val parts = shortName.split(" ").filter { it.isNotEmpty() }
+        val singleFitted = fitTextSize(shortName, textPaint, maxTextW, baseTextSize, 12.0f * card.leafScale)
+
+        val tx = card.centerX
+        val ty = card.centerY
+        if (parts.size == 2 && singleFitted < 19.5f * card.leafScale) {
+            val twoLineStart = (if (hPx <= 98f * card.leafScale) 19.5f else 22.5f) * card.leafScale
+            val twoLineW = horizChordW * 0.76f
+            val fit0 = fitTextSize(parts[0], textPaint, twoLineW, twoLineStart, 11.5f * card.leafScale)
+            val fit1 = fitTextSize(parts[1], textPaint, twoLineW, twoLineStart, 11.5f * card.leafScale)
+            val lineSize = min(fit0, fit1)
+            val lineGap = lineSize * 1.05f
+
+            textPaint.textSize = lineSize
+            textHaloPaint.textSize = lineSize
+            textHaloPaint.strokeWidth = 2.8f * card.leafScale
+
+            val offset = -(textPaint.ascent() + textPaint.descent()) * 0.5f
+            val y0 = ty - lineGap * 0.5f + offset
+            val y1 = ty + lineGap * 0.5f + offset
+            canvas.drawText(parts[0], tx, y0, textHaloPaint)
+            canvas.drawText(parts[0], tx, y0, textPaint)
+            canvas.drawText(parts[1], tx, y1, textHaloPaint)
+            canvas.drawText(parts[1], tx, y1, textPaint)
+        } else {
+            textPaint.textSize = singleFitted
+            textHaloPaint.textSize = singleFitted
+            textHaloPaint.strokeWidth = 3.2f * card.leafScale
+            val baseline = ty - (textPaint.ascent() + textPaint.descent()) * 0.5f
+            canvas.drawText(shortName, tx, baseline, textHaloPaint)
+            canvas.drawText(shortName, tx, baseline, textPaint)
+        }
+    }
+
+    private fun buildCartouchePath(out: Path, cx: Float, cy: Float, w: Float, h: Float) {
+        val hw = w * 0.5f
+        val hh = h * 0.5f
+        val tabW = min(hw * 0.14f, hh * 0.52f)
+        out.reset()
+        out.moveTo(cx - hw + tabW, cy - hh * 0.90f)
+        out.cubicTo(
+            cx - hw * 0.25f, cy - hh * 1.04f,
+            cx + hw * 0.25f, cy - hh * 1.04f,
+            cx + hw - tabW, cy - hh * 0.90f,
+        )
+        out.quadTo(cx + hw - tabW * 0.10f, cy - hh * 0.56f, cx + hw, cy)
+        out.quadTo(cx + hw - tabW * 0.10f, cy + hh * 0.56f, cx + hw - tabW, cy + hh * 0.90f)
+        out.cubicTo(
+            cx + hw * 0.25f, cy + hh * 1.04f,
+            cx - hw * 0.25f, cy + hh * 1.04f,
+            cx - hw + tabW, cy + hh * 0.90f,
+        )
+        out.quadTo(cx - hw + tabW * 0.10f, cy + hh * 0.56f, cx - hw, cy)
+        out.quadTo(cx - hw + tabW * 0.10f, cy - hh * 0.56f, cx - hw + tabW, cy - hh * 0.90f)
+        out.close()
+    }
+
+    private fun drawFounderOnTrunk(
+        canvas: Canvas,
+        founder: PersonCard,
+        spec: PosterSpec,
+        trunkAncestors: List<String>,
+        selected: Boolean,
+    ) {
+        if (trunkAncestors.isNotEmpty()) {
+            val plaqueLabels = listOf(shortArabicLeafName(founder.person.name)) + trunkAncestors
+            val count = plaqueLabels.size
+            val totalH = spec.trunkBottomY - spec.trunkTopY
+            val slotH = totalH / count
+            val plaqueH = min(50f, slotH * 0.84f).coerceAtLeast(22f)
+
+            if (selected) {
+                fillPaint.shader = null
+                fillPaint.color = 0x33FFD86B
+                dstRect.set(founder.x - 6f, founder.y - 6f, founder.x + founder.width + 6f, founder.y + founder.height + 6f)
+                canvas.drawRoundRect(dstRect, 26f, 26f, fillPaint)
+                strokePaint.color = TreePalette.SELECT_GLOW
+                strokePaint.alpha = 230
+                strokePaint.strokeWidth = 3f
+                canvas.drawRoundRect(dstRect, 26f, 26f, strokePaint)
+                strokePaint.alpha = 255
+            }
+
+            textPaint.typeface = fonts.name
+            textPaint.color = 0xFF241408.toInt()
+            textHaloPaint.shader = null
+
+            plaqueLabels.forEachIndexed { idx, label ->
+                val t = if (count <= 1) 0.5f else idx.toFloat() / (count - 1f)
+                val cy = spec.trunkTopY + slotH * (idx + 0.5f)
+                val cx = spec.trunkWaistX + (t - 0.5f) * 8f
+                val plaqueW = spec.trunkTopW + (spec.trunkBottomW - spec.trunkTopW) * t
+
+                buildCartouchePath(cartouchePath, cx, cy, plaqueW, plaqueH)
+
+                // Drop shadow
+                canvas.save()
+                canvas.translate(0f, 3f)
+                fillPaint.shader = null
+                fillPaint.color = 0x481A0F05
+                canvas.drawPath(cartouchePath, fillPaint)
+                canvas.restore()
+
+                // Ivory-parchment cartouche gradient fill
+                fillPaint.alpha = 255
+                fillPaint.shader = LinearGradient(
+                    cx, cy - plaqueH * 0.5f,
+                    cx, cy + plaqueH * 0.5f,
+                    if (idx == 0) {
+                        intArrayOf(0xFFFFF8DF.toInt(), 0xFFF3DFAF.toInt(), 0xFFE3C88B.toInt())
+                    } else {
+                        intArrayOf(0xFFFFFDF5.toInt(), 0xFFF5E9CE.toInt(), 0xFFE6D4AE.toInt())
+                    },
+                    floatArrayOf(0f, 0.52f, 1f),
+                    Shader.TileMode.CLAMP,
+                )
+                canvas.drawPath(cartouchePath, fillPaint)
+                fillPaint.shader = null
+
+                // Antique gold outer border
+                strokePaint.color = if (idx == 0) 0xFF7D5618.toInt() else 0xFF8B6422.toInt()
+                strokePaint.alpha = 255
+                strokePaint.strokeWidth = if (idx == 0) 2.3f else 1.8f
+                canvas.drawPath(cartouchePath, strokePaint)
+
+                // Subtle inner golden hairline
+                buildCartouchePath(cartouchePath, cx, cy, plaqueW - 7f, plaqueH - 6.5f)
+                strokePaint.color = 0xFFD6B568.toInt()
+                strokePaint.alpha = 210
+                strokePaint.strokeWidth = 0.85f
+                canvas.drawPath(cartouchePath, strokePaint)
+                strokePaint.alpha = 255
+
+                val startTextSize = min(plaqueH * 0.62f, 26f)
+                val fitted = fitTextSize(label, textPaint, plaqueW * 0.78f, startTextSize, 12f)
+                textPaint.textSize = fitted
+                val baseline = cy - (textPaint.ascent() + textPaint.descent()) * 0.5f
+                canvas.drawText(label, cx, baseline, textPaint)
+
+                // Unified generation-level accent under the name.
+                strokePaint.color = LevelPalette.colorFor(idx)
+                strokePaint.alpha = 220
+                strokePaint.strokeWidth = 1.7f
+                canvas.drawLine(cx - min(plaqueW * 0.20f, 34f), cy + plaqueH * 0.30f, cx + min(plaqueW * 0.20f, 34f), cy + plaqueH * 0.30f, strokePaint)
+                strokePaint.alpha = 255
+            }
+            return
+        }
+
+        val words = founder.person.name.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val prefixes = setOf("عبد", "أبو", "أبي", "أم", "ذو", "آل", "بني", "بن", "بنت", "ابن", "ابنة")
+        val tokens = ArrayList<String>()
+        var i = 0
+        while (i < words.size) {
+            if (words[i] in prefixes && i + 1 < words.size) {
+                tokens += "${words[i]} ${words[i + 1]}"
+                i += 2
+            } else {
+                tokens += words[i]
+                i++
+            }
+        }
+        val lines = when {
+            tokens.size <= 3 -> tokens
+            else -> listOf(
+                tokens.first(),
+                tokens.subList(1, tokens.lastIndex).joinToString(" "),
+                tokens.last(),
+            )
+        }
+
+        val cx = founder.stemX
+        val cy = founder.stemY
+
+        if (selected) {
+            fillPaint.shader = null
+            fillPaint.color = 0x44FFD86B
+            dstRect.set(founder.x, founder.y, founder.x + founder.width, founder.y + founder.height)
+            canvas.drawRoundRect(dstRect, 22f, 22f, fillPaint)
+            strokePaint.color = TreePalette.SELECT_GLOW
+            strokePaint.strokeWidth = 3f
+            canvas.drawRoundRect(dstRect, 22f, 22f, strokePaint)
+        }
+
+        val fontSize = if (lines.size <= 2) 34f else 31f
+        val lineH = fontSize * 1.08f
+        textPaint.typeface = fonts.name
+        textPaint.color = TreePalette.ROOT_TEXT
+        textHaloPaint.typeface = fonts.name
+        textHaloPaint.color = TreePalette.ROOT_STROKE
+
+        lines.forEachIndexed { idx, line ->
+            val fitted = fitTextSize(line, textPaint, 136f, fontSize, 20f)
+            textPaint.textSize = fitted
+            textHaloPaint.textSize = fitted
+            textHaloPaint.strokeWidth = 5.5f
+            val ly = cy + (idx - (lines.size - 1) * 0.5f) * lineH
+            val baseline = ly - (textPaint.ascent() + textPaint.descent()) * 0.5f
+            canvas.drawText(line, cx, baseline, textHaloPaint)
+            canvas.drawText(line, cx, baseline, textPaint)
+        }
+    }
+
+    private fun drawDynamicTrunk(
+        canvas: Canvas,
+        trunk: TrunkGeometry,
+        style: TreeStyle,
+        showShadows: Boolean,
+    ) {
+        val cx = trunk.centerX
+        val topY = trunk.topY
+        val bottomY = trunk.bottomY
+        val topHW = trunk.topWidth * 0.5f
+        val botHW = trunk.bottomWidth * 0.5f
+        val collarHW = botHW * 1.12f
+
+        // Organically contoured tapering trunk silhouette ending in a rounded crown neck (zero flat stump top)
+        val steps = 36
+        val leftPts = ArrayList<Pair<Float, Float>>(steps + 1)
+        val rightPts = ArrayList<Pair<Float, Float>>(steps + 1)
+        val bodyBottom = bottomY + 12f
+        val bodyTop = topY - 12f
+        val topPlaqueUpperEdge = trunk.plaques.lastOrNull()?.let { it.cy - it.height * 0.56f } ?: (bodyTop + 34f)
+        val topCapHalfW = if (trunk.hasLowerSideBranches) topHW * 0.36f else topHW * 0.62f
+        val span = (bodyBottom - bodyTop).coerceAtLeast(1f)
+        for (i in 0..steps) {
+            val f = i / steps.toFloat() // 0 = top, 1 = bottom
+            val y = bodyTop + f * span
+            var baseHalf = topHW + (botHW - topHW) * f
+            if (y < topPlaqueUpperEdge && topPlaqueUpperEdge > bodyTop) {
+                val uTop = ((topPlaqueUpperEdge - y) / (topPlaqueUpperEdge - bodyTop)).coerceIn(0f, 1f)
+                val smoothU = uTop * uTop * (3f - 2f * uTop)
+                baseHalf = baseHalf + (topCapHalfW - baseHalf) * smoothU
+            }
+            val rootFlare = if (f > 0.78f) ((f - 0.78f) / 0.22f).let { u -> u * u * (botHW * 0.14f) } else 0f
+            val gentleS = kotlin.math.sin(f * Math.PI).toFloat() * -2.2f
+            val barkRippleL = kotlin.math.sin(y * 0.045f) * 2.0f
+            val barkRippleR = kotlin.math.cos(y * 0.041f) * 2.0f
+            val hw = baseHalf + rootFlare
+            leftPts += (cx + gentleS - hw + barkRippleL) to y
+            rightPts += (cx + gentleS + hw + barkRippleR) to y
+        }
+
+        polyPath.reset()
+        polyPath.moveTo(leftPts.first().first, leftPts.first().second)
+        polyPath.quadTo(cx, bodyTop - 22f, rightPts.first().first, rightPts.first().second)
+        for (i in 1..steps) {
+            polyPath.lineTo(rightPts[i].first, rightPts[i].second)
+        }
+        polyPath.lineTo(leftPts.last().first, leftPts.last().second)
+        for (i in steps downTo 0) {
+            polyPath.lineTo(leftPts[i].first, leftPts[i].second)
+        }
+        polyPath.close()
+
+        if (showShadows) {
+            canvas.save()
+            canvas.translate(3f, 4f)
+            fillPaint.shader = null
+            fillPaint.color = if (style == TreeStyle.MEADOW_SKY) 0x26142008 else 0x1E26180B
+            canvas.drawPath(polyPath, fillPaint)
+            canvas.restore()
+        }
+
+        // Fill trunk body with rich painterly oak bark texture + 3D sunlit cylindrical shading
+        fillPaint.alpha = 255
+        val barkBmp = artwork?.oakBarkTexture
+        if (barkBmp != null) {
+            val shader = barkShader ?: BitmapShader(barkBmp, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT).also {
+                barkShader = it
+            }
+            val scale = 240f / barkBmp.width.coerceAtLeast(1)
+            shaderMatrix.setScale(scale, scale)
+            shaderMatrix.postTranslate(cx - 120f, bodyTop)
+            shader.setLocalMatrix(shaderMatrix)
+            fillPaint.shader = shader
+            canvas.drawPath(polyPath, fillPaint)
+
+            // 3D cylindrical light-and-shadow wrap over textured bark
+            fillPaint.shader = LinearGradient(
+                cx - collarHW, 0f, cx + collarHW, 0f,
+                intArrayOf(
+                    0x881A0E06.toInt(),
+                    0x3828170B,
+                    0x00FFFFFF,
+                    0x2ADAB074,
+                    0x4426150A,
+                    0x82180D05.toInt(),
+                ),
+                floatArrayOf(0f, 0.22f, 0.45f, 0.65f, 0.85f, 1f),
+                Shader.TileMode.CLAMP,
+            )
+            canvas.drawPath(polyPath, fillPaint)
+            fillPaint.shader = null
+        } else {
+            fillPaint.shader = LinearGradient(
+                cx - collarHW, 0f, cx + collarHW, 0f,
+                intArrayOf(
+                    0xFF28190D.toInt(),
+                    0xFF3F2917.toInt(),
+                    0xFF63452A.toInt(),
+                    0xFF8A6540.toInt(),
+                    0xFF5A3D23.toInt(),
+                    0xFF332011.toInt(),
+                ),
+                floatArrayOf(0f, 0.20f, 0.45f, 0.66f, 0.85f, 1f),
+                Shader.TileMode.CLAMP,
+            )
+            canvas.drawPath(polyPath, fillPaint)
+            fillPaint.shader = null
+        }
+
+        // Subtle dark organic bark outline
+        leftEdgePath.reset()
+        rightEdgePath.reset()
+        leftPts.forEachIndexed { idx, (px, py) ->
+            if (idx == 0) leftEdgePath.moveTo(px, py) else leftEdgePath.lineTo(px, py)
+        }
+        rightPts.forEachIndexed { idx, (px, py) ->
+            if (idx == 0) rightEdgePath.moveTo(px, py) else rightEdgePath.lineTo(px, py)
+        }
+        strokePaint.color = TreePalette.BARK_OUTLINE
+        strokePaint.alpha = 150
+        strokePaint.strokeWidth = 1.4f
+        canvas.drawPath(leftEdgePath, strokePaint)
+        canvas.drawPath(rightEdgePath, strokePaint)
+        strokePaint.alpha = 255
+        fillPaint.alpha = 255
+
+        // Paint museum-grade gnarled oak root base seamlessly over lower trunk collar
+        val rootsBmp = artwork?.oakTrunkRoots
+        if (rootsBmp != null) {
+            val rootDrawW = trunk.bottomWidth * 3.26f
+            val rootDrawH = rootDrawW * (rootsBmp.height.toFloat() / rootsBmp.width.coerceAtLeast(1))
+            val rLeft = cx - rootDrawW * 0.5f
+            val rTop = bottomY - rootDrawH * 0.50f
+            dstRect.set(rLeft, rTop, rLeft + rootDrawW, rTop + rootDrawH)
+            bitmapPaint.alpha = 255
+            canvas.drawBitmap(rootsBmp, null, dstRect, bitmapPaint)
+        }
+    }
+
+    private fun drawTrunkPlaques(
+        canvas: Canvas,
+        trunk: TrunkGeometry,
+        selectedPersonId: String?,
+    ) {
+        textPaint.typeface = fonts.name
+        textHaloPaint.shader = null
+
+        trunk.plaques.forEach { plaque ->
+            val label = shortArabicLeafName(plaque.person.name)
+            val ph = plaque.height
+            val startTextSize = min(ph * 0.56f, 24f)
+            textPaint.textSize = startTextSize
+            val maxAllowedW = (plaque.trunkWidthAtY * 0.76f).coerceAtLeast(62f)
+            val minAllowedW = 50f
+            val measuredW = (textPaint.measureText(label) + 26f).coerceIn(minAllowedW, maxAllowedW)
+            // Keep width inside bark bounds while ensuring flush contact with spouse connectors
+            val pw = max(plaque.width - 2f, measuredW).coerceAtMost(maxAllowedW)
+            val cx = plaque.cx
+            val cy = plaque.cy
+            val isSelected = plaque.person.id == selectedPersonId
+
+            buildCartouchePath(cartouchePath, cx, cy, pw, ph)
+
+            if (isSelected) {
+                fillPaint.shader = null
+                fillPaint.color = 0x44FFD86B
+                dstRect.set(cx - pw * 0.5f - 6f, cy - ph * 0.5f - 6f, cx + pw * 0.5f + 6f, cy + ph * 0.5f + 6f)
+                canvas.drawRoundRect(dstRect, ph * 0.5f, ph * 0.5f, fillPaint)
+                strokePaint.color = TreePalette.SELECT_GLOW
+                strokePaint.alpha = 240
+                strokePaint.strokeWidth = 3f
+                canvas.drawRoundRect(dstRect, ph * 0.5f, ph * 0.5f, strokePaint)
+                strokePaint.alpha = 255
+            }
+
+            // Soft drop shadow on bark
+            canvas.save()
+            canvas.translate(0f, 3f)
+            fillPaint.shader = null
+            fillPaint.color = 0x501A0F05
+            canvas.drawPath(cartouchePath, fillPaint)
+            canvas.restore()
+
+            // Ivory-parchment cartouche gradient (richer gold on topmost trunk anchor)
+            fillPaint.alpha = 255
+            fillPaint.shader = LinearGradient(
+                cx, cy - ph * 0.5f,
+                cx, cy + ph * 0.5f,
+                if (plaque.isTopTrunk) {
+                    intArrayOf(0xFFFFF8DF.toInt(), 0xFFF3DFAF.toInt(), 0xFFE3C88B.toInt())
+                } else {
+                    intArrayOf(0xFFFFFDF5.toInt(), 0xFFF5E9CE.toInt(), 0xFFE6D4AE.toInt())
+                },
+                floatArrayOf(0f, 0.52f, 1f),
+                Shader.TileMode.CLAMP,
+            )
+            canvas.drawPath(cartouchePath, fillPaint)
+            fillPaint.shader = null
+
+            // Outer antique gold frame
+            strokePaint.color = if (plaque.isTopTrunk) 0xFF7D5618.toInt() else 0xFF8B6422.toInt()
+            strokePaint.alpha = 255
+            strokePaint.strokeWidth = if (plaque.isTopTrunk) 2.2f else 1.8f
+            canvas.drawPath(cartouchePath, strokePaint)
+
+            // Delicate inner hairline
+            buildCartouchePath(cartouchePath, cx, cy, pw - 7f, ph - 6.5f)
+            strokePaint.color = 0xFFD6B568.toInt()
+            strokePaint.alpha = 210
+            strokePaint.strokeWidth = 0.85f
+            canvas.drawPath(cartouchePath, strokePaint)
+            strokePaint.alpha = 255
+
+            val fittedFont = fitTextSize(label, textPaint, pw * 0.78f, startTextSize, 11f)
+            textPaint.color = 0xFF241408.toInt()
+            textPaint.textSize = fittedFont
+            val baseline = cy - (textPaint.ascent() + textPaint.descent()) * 0.5f
+            canvas.drawText(label, cx, baseline, textPaint)
+
+            // Unified generation-level accent under the name.
+            strokePaint.color = LevelPalette.colorFor(plaque.indexFromBottom)
+            strokePaint.alpha = 220
+            strokePaint.strokeWidth = 1.7f
+            canvas.drawLine(cx - min(pw * 0.20f, 34f), cy + ph * 0.30f, cx + min(pw * 0.20f, 34f), cy + ph * 0.30f, strokePaint)
+            strokePaint.alpha = 255
+        }
+    }
+
+    private fun drawDesignerSignature(
+        canvas: Canvas,
+        layout: TreeLayout,
+        tree: FamilyTree,
+        style: TreeStyle,
+    ) {
+        val nameText = tree.designerName.trim()
+        val strokes = tree.designerSignatureStrokes.filter { it.points.size >= 4 }
+        if (nameText.isEmpty() && strokes.isEmpty()) return
+
+        val titleText = tree.designerTitle.trim().ifEmpty { "تصميم وإعداد" }
+        val isMeadow = style == TreeStyle.MEADOW_SKY
+        val cx = 275f
+        val maxTextW = 220f
+        val bottom = layout.posterBounds.bottom - 245f
+        val hasStrokes = strokes.isNotEmpty()
+        val padW = 186f
+        val padH = 54f
+        val padLeft = cx - padW * 0.5f
+        val totalH = if (hasStrokes) 118f else 68f
+        val top = bottom - totalH
+
+        val titleColor = if (isMeadow) 0xFFF4DC9C.toInt() else 0xFF7D5618.toInt()
+        val inkColor = if (isMeadow) 0xFFFFF8E2.toInt() else 0xFF2C1A0C.toInt()
+        val haloColor = if (isMeadow) 0xCC121A08.toInt() else 0xC0FAF4E6.toInt()
+
+        // Designer title directly on poster surface (no sticker card)
+        textPaint.typeface = fonts.bodyBold
+        textPaint.color = titleColor
+        val titleSize = fitTextSize(titleText, textPaint, maxTextW, 18f, 12f)
+        textPaint.textSize = titleSize
+        textHaloPaint.typeface = fonts.bodyBold
+        textHaloPaint.textSize = titleSize
+        textHaloPaint.color = haloColor
+        textHaloPaint.strokeWidth = 3.0f
+        if (isMeadow) canvas.drawText(titleText, cx, top + 16f, textHaloPaint)
+        canvas.drawText(titleText, cx, top + 16f, textPaint)
+
+        // Subtle ornamental antique-gold hairline divider with tiny center diamond
+        val ruleY = top + 28f
+        strokePaint.color = if (isMeadow) 0xFFE5C46E.toInt() else 0xFF9C7228.toInt()
+        strokePaint.alpha = 185
+        strokePaint.strokeWidth = 1.0f
+        canvas.drawLine(cx - 64f, ruleY, cx - 8f, ruleY, strokePaint)
+        canvas.drawLine(cx + 8f, ruleY, cx + 64f, ruleY, strokePaint)
+        fillPaint.shader = null
+        fillPaint.color = strokePaint.color
+        fillPaint.alpha = 200
+        polyPath.reset()
+        polyPath.moveTo(cx, ruleY - 3.5f)
+        polyPath.lineTo(cx + 3.5f, ruleY)
+        polyPath.lineTo(cx, ruleY + 3.5f)
+        polyPath.lineTo(cx - 3.5f, ruleY)
+        polyPath.close()
+        canvas.drawPath(polyPath, fillPaint)
+        fillPaint.alpha = 255
+        strokePaint.alpha = 255
+
+        // Calligraphic manuscript signature strokes directly in poster ink
+        if (hasStrokes) {
+            val padTop = ruleY + 6f
+            strokes.forEach { stroke ->
+                val pts = stroke.points
+                polyPath.reset()
+                var prevX = padLeft + pts[0].coerceIn(0f, 1f) * padW
+                var prevY = padTop + pts[1].coerceIn(0f, 1f) * padH
+                polyPath.moveTo(prevX, prevY)
+                var i = 2
+                while (i + 1 < pts.size) {
+                    val xi = padLeft + pts[i].coerceIn(0f, 1f) * padW
+                    val yi = padTop + pts[i + 1].coerceIn(0f, 1f) * padH
+                    polyPath.quadTo(prevX, prevY, (prevX + xi) * 0.5f, (prevY + yi) * 0.5f)
+                    prevX = xi
+                    prevY = yi
+                    i += 2
+                }
+                polyPath.lineTo(prevX, prevY)
+                if (isMeadow) {
+                    strokePaint.color = haloColor
+                    strokePaint.alpha = 210
+                    strokePaint.strokeWidth = 4.6f
+                    canvas.drawPath(polyPath, strokePaint)
+                }
+                strokePaint.color = inkColor
+                strokePaint.alpha = 242
+                strokePaint.strokeWidth = 2.6f
+                canvas.drawPath(polyPath, strokePaint)
+            }
+            strokePaint.alpha = 255
+        }
+
+        // Designer name rendered directly in poster ink with soft ambient halo on meadow
+        if (nameText.isNotEmpty()) {
+            textPaint.typeface = fonts.name
+            textPaint.color = inkColor
+            val nameSize = fitTextSize(nameText, textPaint, maxTextW, 24f, 14f)
+            textPaint.textSize = nameSize
+            textHaloPaint.typeface = fonts.name
+            textHaloPaint.textSize = nameSize
+            textHaloPaint.color = haloColor
+            textHaloPaint.strokeWidth = 3.4f
+            val nameY = bottom - 6f
+            if (isMeadow) canvas.drawText(nameText, cx, nameY, textHaloPaint)
+            canvas.drawText(nameText, cx, nameY, textPaint)
+        }
+    }
+
+    private fun fitTextSize(
+        textValue: String,
+        paint: TextPaint,
+        maxWidth: Float,
+        start: Float,
+        minSize: Float,
+    ): Float {
+        var size = start
+        paint.textSize = size
+        while (paint.measureText(textValue) > maxWidth && size > minSize) {
+            size -= max(0.5f, size * 0.04f)
+            paint.textSize = size
+        }
+        return size
+    }
+
+    private fun drawGeometricBackdrop(canvas: Canvas, backdrop: GeoBackdrop?) {
+        if (backdrop == null) return
+        if (backdrop.isTreeTemplate) {
+            // Minimalist geometric tree crown dome + architectural column + stepped pedestal
+            fillPaint.shader = RadialGradient(
+                backdrop.crownCx,
+                backdrop.crownCy - backdrop.crownRy * 0.08f,
+                max(backdrop.crownRx, backdrop.crownRy) * 1.05f,
+                intArrayOf(0x7AE7EFE0, 0x48DCE7D2, 0x24C4D3B6),
+                floatArrayOf(0f, 0.72f, 1f),
+                Shader.TileMode.CLAMP,
+            )
+            dstRect.set(
+                backdrop.crownCx - backdrop.crownRx,
+                backdrop.crownCy - backdrop.crownRy,
+                backdrop.crownCx + backdrop.crownRx,
+                backdrop.crownCy + backdrop.crownRy,
+            )
+            canvas.drawOval(dstRect, fillPaint)
+            fillPaint.shader = null
+
+            strokePaint.color = 0x58B08A44
+            strokePaint.strokeWidth = 1.8f
+            canvas.drawOval(dstRect, strokePaint)
+
+            dstRect.inset(14f, 14f)
+            strokePaint.color = 0x459D7A3B
+            strokePaint.strokeWidth = 1.0f
+            strokePaint.pathEffect = android.graphics.DashPathEffect(floatArrayOf(8f, 6f), 0f)
+            canvas.drawOval(dstRect, strokePaint)
+            strokePaint.pathEffect = null
+
+            // Tapered architectural trunk column
+            val tTopY = backdrop.trunkTopY - 16f
+            val tBotY = backdrop.trunkBottomY + 18f
+            val tHalf = backdrop.trunkTopW * 0.5f
+            val bHalf = backdrop.trunkBottomW * 0.5f
+            polyPath.reset()
+            polyPath.moveTo(backdrop.crownCx - tHalf, tTopY)
+            polyPath.lineTo(backdrop.crownCx + tHalf, tTopY)
+            polyPath.lineTo(backdrop.crownCx + bHalf, tBotY)
+            polyPath.lineTo(backdrop.crownCx - bHalf, tBotY)
+            polyPath.close()
+
+            fillPaint.shader = LinearGradient(
+                backdrop.crownCx - bHalf, 0f,
+                backdrop.crownCx + bHalf, 0f,
+                intArrayOf(0x28C89E54, 0x76FAF0D7, 0x28C89E54),
+                floatArrayOf(0f, 0.5f, 1f),
+                Shader.TileMode.CLAMP,
+            )
+            canvas.drawPath(polyPath, fillPaint)
+            fillPaint.shader = null
+
+            strokePaint.color = 0x72A78039
+            strokePaint.strokeWidth = 1.8f
+            canvas.drawPath(polyPath, strokePaint)
+
+            // 2-tier stepped geometric pedestal base
+            drawGeoTrapezoidTier(canvas, backdrop.pedestalX, tBotY, 150f, 184f, 24f, 0xD2)
+            drawGeoTrapezoidTier(canvas, backdrop.pedestalX, tBotY + 24f, 210f, 236f, 20f, 0xBA)
+        } else {
+            // Single ornate geometric pedestal emblem beneath inverted pyramid root
+            val px = backdrop.pedestalX
+            val py = backdrop.pedestalY
+            strokePaint.color = 0xDF8B6323.toInt()
+            strokePaint.strokeWidth = 2.6f
+            canvas.drawLine(px, py, px, py + 22f, strokePaint)
+            drawGeoTrapezoidTier(canvas, px, py + 22f, 74f, 92f, 16f, 0xE0)
+            drawDiamondJoint(canvas, px, py + 22f, 4.4f)
+        }
+        strokePaint.alpha = 255
+        fillPaint.alpha = 255
+    }
+
+    private fun drawGeoTrapezoidTier(
+        canvas: Canvas,
+        cx: Float,
+        topY: Float,
+        halfTop: Float,
+        halfBot: Float,
+        height: Float,
+        alpha: Int,
+    ) {
+        polyPath.reset()
+        polyPath.moveTo(cx - halfTop, topY)
+        polyPath.lineTo(cx + halfTop, topY)
+        polyPath.lineTo(cx + halfBot, topY + height)
+        polyPath.lineTo(cx - halfBot, topY + height)
+        polyPath.close()
+
+        fillPaint.alpha = alpha
+        fillPaint.shader = LinearGradient(
+            cx, topY, cx, topY + height,
+            intArrayOf(0xFFFFF8DF.toInt(), 0xFFEED392.toInt()),
+            floatArrayOf(0f, 1f),
+            Shader.TileMode.CLAMP,
+        )
+        canvas.drawPath(polyPath, fillPaint)
+        fillPaint.shader = null
+        fillPaint.alpha = 255
+
+        strokePaint.color = 0xFF9A7127.toInt()
+        strokePaint.alpha = alpha
+        strokePaint.strokeWidth = 1.8f
+        canvas.drawPath(polyPath, strokePaint)
+    }
+
+    private fun drawGeometricConnectors(
+        canvas: Canvas,
+        paths: List<GeoConnector>,
+        joints: List<GeoJoint>,
+    ) {
+        paths.forEach { conn ->
+            val pts = conn.points
+            if (pts.size < 2) return@forEach
+            if (conn.isSpouseBar) {
+                val p0 = pts.first()
+                val p1 = pts.last()
+                strokePaint.color = 0xFF8B6425.toInt()
+                strokePaint.strokeWidth = 1.2f
+                canvas.drawLine(p0.x, p0.y - 1.5f, p1.x, p1.y - 1.5f, strokePaint)
+                canvas.drawLine(p0.x, p0.y + 1.5f, p1.x, p1.y + 1.5f, strokePaint)
+                return@forEach
+            }
+            polyPath.reset()
+            polyPath.moveTo(pts[0].x, pts[0].y)
+            if (pts.size == 2 || conn.cornerRadius <= 0.5f) {
+                for (i in 1 until pts.size) {
+                    polyPath.lineTo(pts[i].x, pts[i].y)
+                }
+            } else {
+                for (i in 1 until pts.lastIndex) {
+                    val prev = pts[i - 1]
+                    val cur = pts[i]
+                    val next = pts[i + 1]
+                    val d1 = hypot(cur.x - prev.x, cur.y - prev.y).coerceAtLeast(1f)
+                    val d2 = hypot(next.x - cur.x, next.y - cur.y).coerceAtLeast(1f)
+                    val r = min(conn.cornerRadius, min(d1, d2) * 0.42f)
+                    val ax = cur.x - (cur.x - prev.x) / d1 * r
+                    val ay = cur.y - (cur.y - prev.y) / d1 * r
+                    val bx = cur.x + (next.x - cur.x) / d2 * r
+                    val by = cur.y + (next.y - cur.y) / d2 * r
+                    polyPath.lineTo(ax, ay)
+                    polyPath.quadTo(cur.x, cur.y, bx, by)
+                }
+                polyPath.lineTo(pts.last().x, pts.last().y)
+            }
+            strokePaint.color = if (conn.isMainSpine) 0xFF7C5824.toInt() else 0xFF8A662F.toInt()
+            strokePaint.strokeWidth = conn.strokeWidth
+            canvas.drawPath(polyPath, strokePaint)
+            if (conn.isMainSpine && conn.strokeWidth >= 3.8f) {
+                strokePaint.color = 0xFFE1BC6A.toInt()
+                strokePaint.strokeWidth = 1.25f
+                canvas.drawPath(polyPath, strokePaint)
+            }
+        }
+        joints.forEach { j -> drawDiamondJoint(canvas, j.x, j.y, j.radius) }
+    }
+
+    private fun drawDiamondJoint(canvas: Canvas, x: Float, y: Float, r: Float) {
+        polyPath.reset()
+        polyPath.moveTo(x, y - r)
+        polyPath.lineTo(x + r, y)
+        polyPath.lineTo(x, y + r)
+        polyPath.lineTo(x - r, y)
+        polyPath.close()
+        fillPaint.shader = null
+        fillPaint.color = 0xFFD9AB4E.toInt()
+        canvas.drawPath(polyPath, fillPaint)
+        strokePaint.color = 0xFF6B4917.toInt()
+        strokePaint.strokeWidth = 1.0f
+        canvas.drawPath(polyPath, strokePaint)
+    }
+
+    private fun buildOctagonPath(out: Path, cx: Float, cy: Float, w: Float, h: Float, cut: Float) {
+        val hw = w * 0.5f
+        val hh = h * 0.5f
+        val c = min(cut, min(hw * 0.34f, hh * 0.44f))
+        out.reset()
+        out.moveTo(cx - hw + c, cy - hh)
+        out.lineTo(cx + hw - c, cy - hh)
+        out.lineTo(cx + hw, cy - hh + c)
+        out.lineTo(cx + hw, cy + hh - c)
+        out.lineTo(cx + hw - c, cy + hh)
+        out.lineTo(cx - hw + c, cy + hh)
+        out.lineTo(cx - hw, cy + hh - c)
+        out.lineTo(cx - hw, cy - hh + c)
+        out.close()
+    }
+
+    private fun drawGeometricCard(
+        canvas: Canvas,
+        card: PersonCard,
+        selected: Boolean,
+        showShadow: Boolean,
+    ) {
+        val cx = card.centerX
+        val cy = card.centerY
+        val w = card.width
+        val h = card.height
+        // Same unified per-generation hue as the organic leaves.
+        val level = card.level
+        val companion = card.role == LeafRole.COMPANION_SPOUSE
+        val botCol = if (companion) LevelPalette.softColorFor(level) else LevelPalette.colorFor(level)
+        val topCol = LevelPalette.blend(botCol, 0xFFFFFFFF.toInt(), if (companion) 0.60f else 0.72f)
+        val outerStroke = LevelPalette.strokeFor(level)
+        val innerStroke = LevelPalette.innerStrokeFor(level)
+        val textCol = LevelPalette.textColorFor(level)
+
+        if (card.role == LeafRole.TRUNK_FOUNDER) {
+            buildCartouchePath(cartouchePath, cx, cy, w, h)
+        } else {
+            val cut = if (card.role == LeafRole.COMPANION_SPOUSE) 9f else 11f
+            buildOctagonPath(cartouchePath, cx, cy, w, h, cut)
+        }
+
+        if (selected) {
+            fillPaint.shader = null
+            fillPaint.color = 0x44FFD86B
+            dstRect.set(card.x - 6f, card.y - 6f, card.x + w + 6f, card.y + h + 6f)
+            canvas.drawRoundRect(dstRect, h * 0.45f, h * 0.45f, fillPaint)
+            strokePaint.color = TreePalette.SELECT_GLOW
+            strokePaint.strokeWidth = 3.0f
+            canvas.drawRoundRect(dstRect, h * 0.45f, h * 0.45f, strokePaint)
+        }
+
+        if (showShadow) {
+            canvas.save()
+            canvas.translate(0f, 3.2f)
+            fillPaint.shader = null
+            fillPaint.color = 0x342B1C08
+            canvas.drawPath(cartouchePath, fillPaint)
+            canvas.restore()
+        }
+
+        fillPaint.alpha = 255
+        fillPaint.shader = LinearGradient(cx, cy - h * 0.5f, cx, cy + h * 0.5f, topCol, botCol, Shader.TileMode.CLAMP)
+        canvas.drawPath(cartouchePath, fillPaint)
+        fillPaint.shader = null
+
+        strokePaint.color = outerStroke
+        strokePaint.strokeWidth = if (card.role == LeafRole.TRUNK_FOUNDER) 2.2f else 1.85f
+        canvas.drawPath(cartouchePath, strokePaint)
+
+        if (card.role == LeafRole.TRUNK_FOUNDER) {
+            buildCartouchePath(cartouchePath, cx, cy, w - 8.5f, h - 7.5f)
+            strokePaint.color = innerStroke
+            strokePaint.strokeWidth = 1.0f
+            canvas.drawPath(cartouchePath, strokePaint)
+            drawDiamondJoint(canvas, cx - w * 0.5f + 1f, cy, 3.4f)
+            drawDiamondJoint(canvas, cx + w * 0.5f - 1f, cy, 3.4f)
+        } else {
+            val cut = if (card.role == LeafRole.COMPANION_SPOUSE) 6.5f else 8f
+            buildOctagonPath(cartouchePath, cx, cy, w - 7.5f, h - 7f, cut)
+            strokePaint.color = innerStroke
+            strokePaint.strokeWidth = 0.9f
+            canvas.drawPath(cartouchePath, strokePaint)
+        }
+
+        val label = shortArabicLeafName(card.person.name)
+        textPaint.typeface = if (card.role == LeafRole.TRUNK_FOUNDER || card.role == LeafRole.ORIGIN_MAJOR || card.role == LeafRole.ORIGIN_BRANCH) {
+            fonts.name
+        } else {
+            fonts.bodyBold
+        }
+        textPaint.color = textCol
+        val startSize = min(h * 0.54f, 25f * card.leafScale.coerceAtLeast(0.70f))
+        val fitted = fitTextSize(label, textPaint, w * 0.80f, startSize, 9.5f)
+        textPaint.textSize = fitted
+        val baseline = cy - (textPaint.ascent() + textPaint.descent()) * 0.5f
+        canvas.drawText(label, cx, baseline, textPaint)
+    }
+}
