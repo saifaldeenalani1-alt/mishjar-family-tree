@@ -114,13 +114,19 @@ class TreeLayoutTest {
         assertEquals(LeafRole.ORIGIN_BRANCH, p11.role)
         assertEquals(LeafRole.TERMINAL_LEAF, p23.role)
 
-        val p3Branches = layout.limbs.filter { it.parentId == "p3" && it.childId != "p4" }
+        val p3Bough = layout.limbs.firstOrNull { it.parentId == "p3" && it.childId == null }
+        assertTrue("Parent with several children must share one bough that forks", p3Bough != null)
+        val p3Branches = layout.limbs.filter { it.parentId == "p3" && it.childId != null && it.childId != "p4" }
         assertEquals(3, p3Branches.size)
         val (expectedX, expectedY) = TreeLayoutEngine.crownExit(p3.stemX, p3.stemY, p3.tiltDegrees, p3.height)
+        val boughStart = p3Bough!!.waypoints.first()
+        val startDist = hypot(boughStart.x - expectedX, boughStart.y - expectedY)
+        assertTrue("Shared bough from ${p3.person.name} should sprout from top crown ($startDist)", startDist < 24f)
+        val forkPoint = p3Bough.waypoints.last()
         p3Branches.forEach { branch ->
             val start = branch.waypoints.first()
-            val dist = hypot(start.x - expectedX, start.y - expectedY)
-            assertTrue("Branch from ${p3.person.name} should sprout from top crown ($dist)", dist < 24f)
+            val dist = hypot(start.x - forkPoint.x, start.y - forkPoint.y)
+            assertTrue("Child branch from ${p3.person.name} should split off the shared bough fork ($dist)", dist < 2f)
         }
 
         layout.cards.filter { it.role == LeafRole.TERMINAL_LEAF || it.role == LeafRole.COMPANION_SPOUSE }.forEach { leafCard ->
@@ -216,12 +222,21 @@ class TreeLayoutTest {
             }
         }
 
-        // Zero shared intermediate hub limbs for root children; every child has its own independent limb!
-        assertTrue(
-            "Root must never merge children onto a shared hub limb",
-            layout.limbs.none { it.parentId == "r" && it.childId == null },
-        )
+        // Siblings must share one bough from the trunk shoulder that forks into child branches.
         val trunk = layout.trunkGeometry!!
+        val rootBoughs = layout.limbs.filter { it.parentId == "r" && it.childId == null }
+        assertEquals("Root siblings should share exactly one bough", 1, rootBoughs.size)
+        val rootBough = rootBoughs.first()
+        val boughStart = rootBough.waypoints.first()
+        assertTrue(
+            "Root bough X (${boughStart.x}) must start inside trunk upper collar (${trunk.centerX} ± ${trunk.topWidth * 0.55f})",
+            abs(boughStart.x - trunk.centerX) <= trunk.topWidth * 0.55f,
+        )
+        assertTrue(
+            "Root bough Y (${boughStart.y}) must start at dynamic trunk top shoulder (${trunk.topY})",
+            boughStart.y in (trunk.topY - 6f)..(trunk.topY + 56f),
+        )
+        val rootFork = rootBough.waypoints.last()
         val rootChildLimbs = layout.limbs.filter { it.parentId == "r" && it.childId?.startsWith("c") == true }
         assertEquals(6, rootChildLimbs.size)
         for (i in 1..6) {
@@ -230,26 +245,30 @@ class TreeLayoutTest {
         rootChildLimbs.forEach { rootLimb ->
             val p0 = rootLimb.waypoints.first()
             assertTrue(
-                "Root limb X (${p0.x}) must start inside trunk upper collar (${trunk.centerX} ± ${trunk.topWidth * 0.55f})",
-                abs(p0.x - trunk.centerX) <= trunk.topWidth * 0.55f,
-            )
-            assertTrue(
-                "Root limb Y (${p0.y}) must start at dynamic trunk top shoulder (${trunk.topY})",
-                p0.y in (trunk.topY - 6f)..(trunk.topY + 56f),
+                "Root child limb must split off the shared bough fork",
+                hypot(p0.x - rootFork.x, p0.y - rootFork.y) < 2f,
             )
         }
 
-        // Married daughters' children branch independently out of each daughter's own crown
+        // Married daughters' children share a bough that sprouts from the daughter's crown.
         listOf("c4", "c6").forEach { daughterId ->
             val dCard = layout.cardFor(daughterId)!!
             val (expectedX, expectedY) = TreeLayoutEngine.crownExit(dCard.stemX, dCard.stemY, dCard.tiltDegrees, dCard.height)
+            val dBough = layout.limbs.firstOrNull { it.parentId == daughterId && it.childId == null }
+            assertTrue("Daughter $daughterId must share one bough", dBough != null)
+            val dBoughStart = dBough!!.waypoints.first()
+            assertTrue(
+                "Bough from daughter $daughterId should sprout from her crown",
+                hypot(dBoughStart.x - expectedX, dBoughStart.y - expectedY) < 24f,
+            )
+            val dFork = dBough.waypoints.last()
             val daughterBranches = layout.limbs.filter { it.parentId == daughterId && it.childId?.startsWith("g") == true }
             assertEquals(2, daughterBranches.size)
             daughterBranches.forEach { branch ->
                 val start = branch.waypoints.first()
                 assertTrue(
-                    "Branch from daughter $daughterId should sprout from her crown",
-                    hypot(start.x - expectedX, start.y - expectedY) < 24f,
+                    "Branch from daughter $daughterId should split off her shared bough fork",
+                    hypot(start.x - dFork.x, start.y - dFork.y) < 2f,
                 )
             }
         }
@@ -745,9 +764,17 @@ class TreeLayoutTest {
         val personIds = sample.persons.map { it.id }.toSet()
         layout.limbs.forEach { limb ->
             assertNotNull("Every limb must belong to a real parent", limb.parentId)
-            assertNotNull("Every limb must belong to a real child/spouse", limb.childId)
             assertTrue(limb.parentId in personIds)
-            assertTrue(limb.childId in personIds)
+            val childId = limb.childId
+            if (childId == null) {
+                // Shared bough: one parent branch that forks into several real child limbs.
+                assertTrue(
+                    "A limb without a child must be a shared bough for several children",
+                    layout.limbs.count { it.parentId == limb.parentId && it.childId != null && layout.cardFor(it.childId)?.isSpouse != true } >= 2,
+                )
+            } else {
+                assertTrue("Every limb must belong to a real child/spouse", childId in personIds)
+            }
         }
     }
 
@@ -1034,7 +1061,7 @@ class TreeLayoutTest {
                 val projAlongMidrib = (tip.x - card.stemX) * dx + (tip.y - card.stemY) * dy
 
                 val cradleLimb = layout.limbs.firstOrNull { it.parentId == card.person.id && it.childId == card.person.id }
-                val childOutLimbs = layout.limbs.filter { it.parentId == card.person.id && it.childId != card.person.id && layout.cardFor(it.childId ?: "")?.isSpouse != true }
+                val childOutLimbs = layout.limbs.filter { it.parentId == card.person.id && it.childId != null && it.childId != card.person.id && layout.cardFor(it.childId)?.isSpouse != true }
                 val spouseOutLimbs = layout.limbs.filter { it.parentId == card.person.id && layout.cardFor(it.childId ?: "")?.isSpouse == true }
                 val isHorizontalWingOrigin = cradleLimb != null
                 val hasChildren = childOutLimbs.isNotEmpty()
@@ -1050,13 +1077,31 @@ class TreeLayoutTest {
                         "Origin ${card.person.name} incoming limb tip must extend behind leaf blade (proj=$projAlongMidrib, h=${card.height})",
                         projAlongMidrib >= card.height * 0.44f,
                     )
-                    childOutLimbs.forEach { outLimb ->
-                        val outStart = outLimb.waypoints.first()
-                        val outProj = (outStart.x - card.stemX) * dx + (outStart.y - card.stemY) * dy
+                    val sharedBough = layout.limbs.firstOrNull { it.parentId == card.person.id && it.childId == null }
+                    if (sharedBough != null) {
+                        val bStart = sharedBough.waypoints.first()
+                        val bProj = (bStart.x - card.stemX) * dx + (bStart.y - card.stemY) * dy
                         assertTrue(
-                            "Outgoing child limb from ${card.person.name} must start inside leaf blade (outProj=$outProj, h=${card.height})",
-                            outProj in (card.height * 0.36f)..(card.height * 0.64f),
+                            "Shared bough from ${card.person.name} must start inside leaf blade (proj=$bProj, h=${card.height})",
+                            bProj in (card.height * 0.36f)..(card.height * 0.64f),
                         )
+                        val bFork = sharedBough.waypoints.last()
+                        childOutLimbs.forEach { outLimb ->
+                            val outStart = outLimb.waypoints.first()
+                            assertTrue(
+                                "Outgoing child limb from ${card.person.name} must split off its shared bough fork",
+                                hypot(outStart.x - bFork.x, outStart.y - bFork.y) < 2f,
+                            )
+                        }
+                    } else {
+                        childOutLimbs.forEach { outLimb ->
+                            val outStart = outLimb.waypoints.first()
+                            val outProj = (outStart.x - card.stemX) * dx + (outStart.y - card.stemY) * dy
+                            assertTrue(
+                                "Outgoing child limb from ${card.person.name} must start inside leaf blade (outProj=$outProj, h=${card.height})",
+                                outProj in (card.height * 0.36f..card.height * 0.64f),
+                            )
+                        }
                     }
                 } else {
                     assertTrue(

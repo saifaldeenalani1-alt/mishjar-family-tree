@@ -1080,6 +1080,26 @@ object TreeLayoutEngine {
                 alignCrownLeafTilts(listOf(topFakeRoot), trunkGeometry, leafScale)
             }
 
+            val crownFork: SharedFork? = if (topCrownItems.size >= 2) {
+                val n = topCrownItems.size
+                val baseW = when {
+                    n <= 2 -> 42f
+                    n <= 4 -> 34f
+                    else -> 27f
+                }
+                emitSharedBough(
+                    limbs = limbs,
+                    parentId = trunkSlots.last().person.id,
+                    anchorX = trunkGeometry.centerX,
+                    anchorY = trunkGeometry.topY + 4f,
+                    dirX = 0f,
+                    dirY = -1f,
+                    children = topCrownItems.map { it.subtree },
+                    baseW = baseW,
+                    maxForkDist = 62f,
+                    rootFlare = 1.52f,
+                )
+            } else null
             allItems.forEach { item ->
                 emitTieredModeBTree(
                     item = item,
@@ -1090,6 +1110,7 @@ object TreeLayoutEngine {
                     limbs = limbs,
                     links = links,
                     leafIds = leafIds,
+                    crownFork = if (item.side == 0) crownFork else null,
                 )
             }
         }
@@ -1471,34 +1492,35 @@ object TreeLayoutEngine {
         limbs: MutableList<OakLimb>,
         links: MutableList<TreeLink>,
         leafIds: MutableSet<String>,
+        crownFork: SharedFork? = null,
     ) {
         val first = item.subtree
         if (item.side == 0) {
-            val anchorX = trunkGeometry.centerX + sin(first.angleCenter) * (trunkGeometry.topWidth * 0.24f)
-            val anchorY = trunkGeometry.topY + 4f
-            val rootW = 30f
+            val anchorX = crownFork?.x ?: (trunkGeometry.centerX + sin(first.angleCenter) * (trunkGeometry.topWidth * 0.24f))
+            val anchorY = crownFork?.y ?: (trunkGeometry.topY + 4f)
+            val rootW = crownFork?.childStartW() ?: 30f
             val (tx, ty) = leafInteriorAnchor(
                 first.stemX, first.stemY, first.tiltDeg, first.leafHeight,
                 if (first.children.isEmpty()) 0.22f else 0.56f,
             )
             val (sdx, sdy, edx, edy, t0, t1) = computeBranchDirections(
-                anchorX, anchorY, tx, ty, 0f, first.tiltDeg, isTrunkRoot = true, straighten = first.straighten,
+                anchorX, anchorY, tx, ty, 0f, first.tiltDeg, isTrunkRoot = crownFork == null, straighten = first.straighten,
             )
             val isTermTop = first.children.isEmpty()
-            val endW = if (isTermTop) 2.0f else 15f
-            first.incomingWidth = if (isTermTop) 4.4f else 15f
+            val endW = if (isTermTop) 2.0f else max(15f, rootW * 0.72f)
+            first.incomingWidth = if (isTermTop) 4.4f else max(15f, rootW * 0.72f)
 
             limbs += OakLimb(
                 waypoints = listOf(
                     BranchWaypoint(anchorX, anchorY, rootW),
-                    BranchWaypoint(first.stemX, first.stemY, if (isTermTop) 3.2f else max(endW, rootW * 0.74f)),
+                    BranchWaypoint(first.stemX, first.stemY, if (isTermTop) 3.2f else max(endW, rootW * 0.80f)),
                     BranchWaypoint(tx, ty, endW),
                 ),
                 startDirX = sdx,
                 startDirY = sdy,
                 endDirX = edx,
                 endDirY = edy,
-                flare = 1.52f,
+                flare = if (crownFork != null) 1.22f else 1.52f,
                 tension0 = t0,
                 tension1 = t1,
                 softRoot = false,
@@ -1777,22 +1799,44 @@ object TreeLayoutEngine {
         placeDescendantSpouses(node, box, spec, leafScale, cards, limbs)
 
         val childCount = node.children.size
+        val wBase = when (node.level) {
+            1 -> max(11f, min(20f, node.incomingWidth * 0.86f))
+            else -> max(8f, node.incomingWidth * 0.82f)
+        }
+        val (midExitX, midExitY) = crownExit(
+            stemX = node.stemX,
+            stemY = node.stemY,
+            tiltDeg = node.tiltDeg,
+            leafHeight = node.leafHeight,
+        )
+        val (pdx, pdy) = dirFromAngle(node.tiltDeg)
+        val fork = emitSharedBough(
+            limbs = limbs,
+            parentId = node.person.id,
+            anchorX = midExitX,
+            anchorY = midExitY,
+            dirX = pdx,
+            dirY = pdy,
+            children = node.children,
+            baseW = wBase * 1.25f,
+            maxForkDist = 46f * leafScale,
+            rootFlare = 1.30f,
+        )
         node.children.forEachIndexed { idx, child ->
             val lateralFrac = if (childCount <= 1) 0f else (idx.toFloat() / (childCount - 1) * 2f - 1f)
-            val (exitX, exitY) = crownExit(
+            val (rawExitX, rawExitY) = crownExit(
                 stemX = node.stemX,
                 stemY = node.stemY,
                 tiltDeg = node.tiltDeg,
                 leafHeight = node.leafHeight,
                 lateral = lateralFrac * 15f * leafScale,
             )
+            val exitX = fork?.x ?: rawExitX
+            val exitY = fork?.y ?: rawExitY
             val isTerm = child.children.isEmpty()
-            val wStart = when (node.level) {
-                1 -> max(11f, min(20f, node.incomingWidth * 0.86f))
-                else -> max(8f, node.incomingWidth * 0.82f)
-            }
-            val wEnd = if (isTerm) 2.0f else max(9f, wStart * 0.72f)
-            child.incomingWidth = if (isTerm) 4.4f else max(9.5f, wStart * 0.74f)
+            val wStart = fork?.childStartW() ?: wBase
+            val wEnd = if (isTerm) 2.0f else max(9f, wBase * 0.72f)
+            child.incomingWidth = if (isTerm) 4.4f else max(9.5f, wBase * 0.74f)
 
             val (tx, ty) = leafInteriorAnchor(child.stemX, child.stemY, child.tiltDeg, child.leafHeight, if (isTerm) 0.22f else 0.56f)
             val (sdx, sdy, edx, edy, t0, t1) = computeBranchDirections(
@@ -1802,14 +1846,14 @@ object TreeLayoutEngine {
             limbs += OakLimb(
                 waypoints = listOf(
                     BranchWaypoint(exitX, exitY, wStart),
-                    BranchWaypoint(child.stemX, child.stemY, if (isTerm) 2.4f else max(wEnd, wStart * 0.72f)),
+                    BranchWaypoint(child.stemX, child.stemY, if (isTerm) 2.8f else max(wEnd, wStart * 0.74f)),
                     BranchWaypoint(tx, ty, wEnd),
                 ),
                 startDirX = sdx,
                 startDirY = sdy,
                 endDirX = edx,
                 endDirY = edy,
-                flare = 1.42f,
+                flare = if (fork != null) 1.20f else 1.42f,
                 tension0 = t0,
                 tension1 = t1,
                 parentId = node.person.id,
@@ -1866,6 +1910,81 @@ object TreeLayoutEngine {
         val (sdx, sdy) = dirFromAngle(startDeg)
         val (edx, edy) = dirFromAngle(endDeg)
         return BranchCurveParams(sdx, sdy, edx, edy, t0, t1)
+    }
+
+    private data class SharedFork(
+        val x: Float,
+        val y: Float,
+        val ux: Float,
+        val uy: Float,
+        val baseW: Float,
+        val forkW: Float,
+        val childCount: Int,
+    ) {
+        /** Width of each child branch where it splits off the shared bough. */
+        fun childStartW(): Float {
+            val k = when {
+                childCount <= 2 -> 0.86f
+                childCount <= 4 -> 0.66f
+                else -> 0.54f
+            }
+            return max(5f, forkW * k)
+        }
+    }
+
+    /**
+     * Siblings share one parent bough (from the trunk shoulder or from behind the parent
+     * leaf tip) that splits at a single fork point into smaller child branches, like a
+     * real tree fork. Returns null when there is only one child (no fork needed).
+     */
+    private fun emitSharedBough(
+        limbs: MutableList<OakLimb>,
+        parentId: String,
+        anchorX: Float,
+        anchorY: Float,
+        dirX: Float,
+        dirY: Float,
+        children: List<Measured>,
+        baseW: Float,
+        maxForkDist: Float,
+        rootFlare: Float,
+    ): SharedFork? {
+        if (children.size < 2) return null
+        var sx = 0f
+        var sy = 0f
+        var minD = Float.MAX_VALUE
+        children.forEach { c ->
+            val dx = c.stemX - anchorX
+            val dy = c.stemY - anchorY
+            val d = hypot(dx, dy).coerceAtLeast(1f)
+            sx += dx / d
+            sy += dy / d
+            minD = min(minD, d)
+        }
+        val l = hypot(sx, sy)
+        val ux = if (l > 0.15f) sx / l else dirX
+        val uy = if (l > 0.15f) sy / l else dirY
+        val forkDist = min(maxForkDist, (minD * 0.46f).coerceAtLeast(14f))
+        val fx = anchorX + ux * forkDist
+        val fy = anchorY + uy * forkDist
+        val forkW = (baseW * 0.68f).coerceAtLeast(5f)
+        limbs += OakLimb(
+            waypoints = listOf(
+                BranchWaypoint(anchorX, anchorY, baseW),
+                BranchWaypoint(fx, fy, forkW),
+            ),
+            startDirX = ux,
+            startDirY = uy,
+            endDirX = ux,
+            endDirY = uy,
+            flare = rootFlare,
+            tension0 = 0.16f,
+            tension1 = 0.16f,
+            softRoot = false,
+            parentId = parentId,
+            childId = null,
+        )
+        return SharedFork(fx, fy, ux, uy, baseW, forkW, children.size)
     }
 
     private fun clampLeafStemToPoster(
@@ -2755,36 +2874,52 @@ object TreeLayoutEngine {
             }
 
             if (node.level == 0) {
-                // Connect every direct child deeply and seamlessly out of the rounded upper trunk fork
+                // One thick shared bough rises from the rounded trunk shoulder and forks into
+                // smaller child branches that reach each child leaf.
+                val rootW = when {
+                    childCount <= 2 -> 46f
+                    childCount <= 4 -> 36f
+                    childCount <= 6 -> 29f
+                    else -> 24f
+                }
+                val trunkAnchorX = trunkGeometry.centerX
+                val trunkAnchorY = trunkGeometry.topY + 4f
+                val fork = emitSharedBough(
+                    limbs = limbs,
+                    parentId = node.person.id,
+                    anchorX = trunkAnchorX,
+                    anchorY = trunkAnchorY,
+                    dirX = 0f,
+                    dirY = -1f,
+                    children = node.children,
+                    baseW = rootW,
+                    maxForkDist = 64f,
+                    rootFlare = 1.52f,
+                )
                 node.children.forEachIndexed { idx, child ->
                     val frac = if (childCount <= 1) 0f else (idx.toFloat() / (childCount - 1) * 2f - 1f)
-                    val anchorX = trunkGeometry.centerX + frac * (trunkGeometry.topWidth * 0.28f)
-                    val anchorY = trunkGeometry.topY + 4f + abs(frac) * 10f
-                    val rootW = when {
-                        childCount <= 2 -> 46f
-                        childCount <= 4 -> 36f
-                        childCount <= 6 -> 29f
-                        else -> 24f
-                    }
+                    val anchorX = fork?.x ?: (trunkAnchorX + frac * (trunkGeometry.topWidth * 0.28f))
+                    val anchorY = fork?.y ?: (trunkAnchorY + abs(frac) * 10f)
+                    val wStart = fork?.childStartW() ?: rootW
                     val isTerm = child.children.isEmpty()
                     val endW = if (isTerm) 2.0f else max(13f, rootW * 0.58f)
                     child.incomingWidth = if (isTerm) 4.4f else max(14f, rootW * 0.58f)
 
                     val (tx, ty) = leafInteriorAnchor(child.stemX, child.stemY, child.tiltDeg, child.leafHeight, if (isTerm) 0.22f else 0.56f)
                     val (sdx, sdy, edx, edy, t0, t1) = computeBranchDirections(
-                        anchorX, anchorY, tx, ty, 0f, child.tiltDeg, isTrunkRoot = true, straighten = child.straighten,
+                        anchorX, anchorY, tx, ty, 0f, child.tiltDeg, isTrunkRoot = fork == null, straighten = child.straighten,
                     )
                     limbs += OakLimb(
                         waypoints = listOf(
-                            BranchWaypoint(anchorX, anchorY, rootW),
-                            BranchWaypoint(child.stemX, child.stemY, if (isTerm) 3.2f else max(endW, rootW * 0.76f)),
+                            BranchWaypoint(anchorX, anchorY, wStart),
+                            BranchWaypoint(child.stemX, child.stemY, if (isTerm) 3.2f else max(endW, wStart * 0.80f)),
                             BranchWaypoint(tx, ty, endW),
                         ),
                         startDirX = sdx,
                         startDirY = sdy,
                         endDirX = edx,
                         endDirY = edy,
-                        flare = 1.52f,
+                        flare = if (fork != null) 1.22f else 1.52f,
                         tension0 = t0,
                         tension1 = t1,
                         softRoot = false,
@@ -2806,22 +2941,44 @@ object TreeLayoutEngine {
                     )
                 }
             } else {
+                val wBase = when (node.level) {
+                    1 -> max(11f, min(20f, node.incomingWidth * 0.86f))
+                    else -> max(8f, node.incomingWidth * 0.82f)
+                }
+                val (midExitX, midExitY) = crownExit(
+                    stemX = node.stemX,
+                    stemY = node.stemY,
+                    tiltDeg = node.tiltDeg,
+                    leafHeight = node.leafHeight,
+                )
+                val (pdx, pdy) = dirFromAngle(node.tiltDeg)
+                val fork = emitSharedBough(
+                    limbs = limbs,
+                    parentId = node.person.id,
+                    anchorX = midExitX,
+                    anchorY = midExitY,
+                    dirX = pdx,
+                    dirY = pdy,
+                    children = node.children,
+                    baseW = wBase * 1.25f,
+                    maxForkDist = 46f * leafScale,
+                    rootFlare = 1.30f,
+                )
                 node.children.forEachIndexed { idx, child ->
                     val lateralFrac = if (childCount <= 1) 0f else (idx.toFloat() / (childCount - 1) * 2f - 1f)
-                    val (exitX, exitY) = crownExit(
+                    val (rawExitX, rawExitY) = crownExit(
                         stemX = node.stemX,
                         stemY = node.stemY,
                         tiltDeg = node.tiltDeg,
                         leafHeight = node.leafHeight,
                         lateral = lateralFrac * 15f * leafScale,
                     )
+                    val exitX = fork?.x ?: rawExitX
+                    val exitY = fork?.y ?: rawExitY
                     val isTerm = child.children.isEmpty()
-                    val wStart = when (node.level) {
-                        1 -> max(11f, min(20f, node.incomingWidth * 0.86f))
-                        else -> max(8f, node.incomingWidth * 0.82f)
-                    }
-                    val wEnd = if (isTerm) 2.0f else max(9f, wStart * 0.72f)
-                    child.incomingWidth = if (isTerm) 4.4f else max(9.5f, wStart * 0.74f)
+                    val wStart = fork?.childStartW() ?: wBase
+                    val wEnd = if (isTerm) 2.0f else max(9f, wBase * 0.72f)
+                    child.incomingWidth = if (isTerm) 4.4f else max(9.5f, wBase * 0.74f)
 
                     val (tx, ty) = leafInteriorAnchor(child.stemX, child.stemY, child.tiltDeg, child.leafHeight, if (isTerm) 0.22f else 0.56f)
                     val (sdx, sdy, edx, edy, t0, t1) = computeBranchDirections(
@@ -2838,7 +2995,7 @@ object TreeLayoutEngine {
                         startDirY = sdy,
                         endDirX = edx,
                         endDirY = edy,
-                        flare = 1.42f,
+                        flare = if (fork != null) 1.20f else 1.42f,
                         tension0 = t0,
                         tension1 = t1,
                         parentId = node.person.id,
