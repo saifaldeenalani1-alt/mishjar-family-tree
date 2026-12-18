@@ -223,9 +223,6 @@ class TreePainter(
             drawOakLimb(canvas, limb, showShadows = showShadows)
         }
 
-        // 4b. Plain botanical foliage leaves that dress every branch (behind named leaves)
-        drawCanopyFoliage(canvas, layout, showShadows = showShadows)
-
         // 5. Named family member botanical leaves (origin leaves, terminal leaves, companion spouses)
         layout.cards.forEach { card ->
             if (card.role != LeafRole.TRUNK_FOUNDER) {
@@ -672,37 +669,6 @@ class TreePainter(
             canvas.drawPath(polyPath, fillPaint)
         }
     }
-
-    /** Plain botanical leaves that fill the branches around the named leaves. */
-    private fun drawCanopyFoliage(canvas: Canvas, layout: TreeLayout, showShadows: Boolean) {
-        val leaves = CanopyFoliage.foliageLeaves(layout)
-        if (leaves.isEmpty()) return
-        val emerald = artwork?.leafEmerald
-        val olive = artwork?.leafOlive
-        if (emerald == null && olive == null) return
-        leaves.forEach { leaf ->
-            val bmp = if (leaf.isOlive) olive else emerald
-            if (bmp == null) return@forEach
-            val h = leaf.heightPx
-            val w = h * 0.68f
-            canvas.save()
-            canvas.translate(leaf.stemX, leaf.stemY)
-            canvas.rotate(leaf.tiltDeg)
-            if (showShadows) {
-                fillPaint.shader = null
-                fillPaint.color = 0x241A210F
-                dstRect.set(-w * 0.42f + 2f, -h * 0.92f + 3f, w * 0.58f + 2f, 3f)
-                canvas.drawOval(dstRect, fillPaint)
-            }
-            bitmapPaint.alpha = (leaf.opacity * 255).toInt().coerceIn(0, 255)
-            bitmapPaint.colorFilter = null
-            dstRect.set(-w * 0.5f, -h * 0.96f, w * 0.5f, h * 0.04f)
-            canvas.drawBitmap(bmp, null, dstRect, bitmapPaint)
-            bitmapPaint.alpha = 255
-            canvas.restore()
-        }
-    }
-
 
     private fun drawOakLimb(canvas: Canvas, limb: OakLimb, showShadows: Boolean) {
         val samples = CanopyFoliage.sampleLimb(limb, stepsPerSeg = 18)

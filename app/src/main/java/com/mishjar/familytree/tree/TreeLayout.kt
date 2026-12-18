@@ -1476,7 +1476,7 @@ object TreeLayoutEngine {
         if (item.side == 0) {
             val anchorX = trunkGeometry.centerX + sin(first.angleCenter) * (trunkGeometry.topWidth * 0.24f)
             val anchorY = trunkGeometry.topY + 4f
-            val rootW = 20f
+            val rootW = 30f
             val (tx, ty) = leafInteriorAnchor(
                 first.stemX, first.stemY, first.tiltDeg, first.leafHeight,
                 if (first.children.isEmpty()) 0.22f else 0.56f,
@@ -1485,20 +1485,20 @@ object TreeLayoutEngine {
                 anchorX, anchorY, tx, ty, 0f, first.tiltDeg, isTrunkRoot = true, straighten = first.straighten,
             )
             val isTermTop = first.children.isEmpty()
-            val endW = if (isTermTop) 1.8f else 10.5f
-            first.incomingWidth = if (isTermTop) 3.8f else 10.5f
+            val endW = if (isTermTop) 2.0f else 15f
+            first.incomingWidth = if (isTermTop) 4.4f else 15f
 
             limbs += OakLimb(
                 waypoints = listOf(
                     BranchWaypoint(anchorX, anchorY, rootW),
-                    BranchWaypoint(first.stemX, first.stemY, if (isTermTop) 2.4f else max(endW, rootW * 0.72f)),
+                    BranchWaypoint(first.stemX, first.stemY, if (isTermTop) 3.2f else max(endW, rootW * 0.74f)),
                     BranchWaypoint(tx, ty, endW),
                 ),
                 startDirX = sdx,
                 startDirY = sdy,
                 endDirX = edx,
                 endDirY = edy,
-                flare = 1.26f,
+                flare = 1.52f,
                 tension0 = t0,
                 tension1 = t1,
                 softRoot = false,
@@ -1527,20 +1527,20 @@ object TreeLayoutEngine {
         val anchorY = item.plaque.cy
 
         if (first.children.isEmpty()) {
-            first.incomingWidth = 4.2f
+            first.incomingWidth = 4.6f
             val (tx, ty) = leafInteriorAnchor(first.stemX, first.stemY, first.tiltDeg, first.leafHeight, 0.22f)
             val (edx, edy) = dirFromAngle(first.tiltDeg)
             limbs += OakLimb(
                 waypoints = listOf(
-                    BranchWaypoint(anchorX, anchorY, 17.5f),
-                    BranchWaypoint(first.stemX, first.stemY, 2.6f),
-                    BranchWaypoint(tx, ty, 1.8f),
+                    BranchWaypoint(anchorX, anchorY, 24f),
+                    BranchWaypoint(first.stemX, first.stemY, 3.4f),
+                    BranchWaypoint(tx, ty, 1.9f),
                 ),
                 startDirX = side,
                 startDirY = 0f,
                 endDirX = edx,
                 endDirY = edy,
-                flare = 1.46f,
+                flare = 1.62f,
                 tension0 = 0.44f,
                 tension1 = 0.34f,
                 softRoot = false,
@@ -1572,18 +1572,18 @@ object TreeLayoutEngine {
         } else {
             max(first.stemX + 42f * leafScale, liveForkXs.max())
         }
-        first.incomingWidth = 11.5f
+        first.incomingWidth = 16f
         limbs += OakLimb(
             waypoints = listOf(
-                BranchWaypoint(anchorX, anchorY, 20.5f),
-                BranchWaypoint(first.stemX, first.wingSpineY, 13.0f),
-                BranchWaypoint(farthestForkX, first.wingSpineY, 6.4f),
+                BranchWaypoint(anchorX, anchorY, 28f),
+                BranchWaypoint(first.stemX, first.wingSpineY, 17.0f),
+                BranchWaypoint(farthestForkX, first.wingSpineY, 8.5f),
             ),
             startDirX = side,
             startDirY = 0f,
             endDirX = side,
             endDirY = 0f,
-            flare = 1.48f,
+            flare = 1.62f,
             softRoot = false,
             parentId = item.plaque.person.id,
             childId = first.person.id,
@@ -1593,9 +1593,9 @@ object TreeLayoutEngine {
         val (fedx, fedy) = dirFromAngle(first.tiltDeg)
         limbs += OakLimb(
             waypoints = listOf(
-                BranchWaypoint(first.stemX - side * 14f * leafScale, first.wingSpineY - 0.5f, 6.2f),
-                BranchWaypoint(first.stemX, first.stemY - 0.5f, 4.8f),
-                BranchWaypoint(ftx, fty, 3.6f),
+                BranchWaypoint(first.stemX - side * 14f * leafScale, first.wingSpineY - 0.5f, 8.0f),
+                BranchWaypoint(first.stemX, first.stemY - 0.5f, 6.0f),
+                BranchWaypoint(ftx, fty, 4.4f),
             ),
             startDirX = side * 0.99f,
             startDirY = -0.14f,
@@ -1668,8 +1668,8 @@ object TreeLayoutEngine {
             val subEndX = if (side < 0f) subForkXs.min() else subForkXs.max()
             limbs += OakLimb(
                 waypoints = listOf(
-                    BranchWaypoint(subStartX, subSpineY, 7.6f),
-                    BranchWaypoint(subEndX, subSpineY, 5.2f),
+                    BranchWaypoint(subStartX, subSpineY, 11.0f),
+                    BranchWaypoint(subEndX, subSpineY, 6.8f),
                 ),
                 startDirX = side,
                 startDirY = 0f,
@@ -1683,10 +1683,10 @@ object TreeLayoutEngine {
         }
 
         node.children.forEach { child ->
-            val wStart = 6.2f
+            val wStart = 9.5f
             val isTerm = child.children.isEmpty()
-            val wEnd = if (isTerm) 1.8f else 5.2f
-            child.incomingWidth = if (isTerm) 3.6f else 5.8f
+            val wEnd = if (isTerm) 2.0f else 7.2f
+            child.incomingWidth = if (isTerm) 4.4f else 8.2f
 
             val forkX: Float
             val forkY: Float
@@ -1714,7 +1714,7 @@ object TreeLayoutEngine {
 
             val (tx, ty) = leafInteriorAnchor(child.stemX, child.stemY, child.tiltDeg, child.leafHeight, if (isTerm) 0.22f else 0.54f)
             val (edx, edy) = dirFromAngle(child.tiltDeg)
-            val wMid = if (isTerm) 2.6f else 5.6f
+            val wMid = if (isTerm) 3.2f else 7.6f
             limbs += OakLimb(
                 waypoints = listOf(
                     BranchWaypoint(forkX, forkY, wStart),
@@ -1725,9 +1725,9 @@ object TreeLayoutEngine {
                 startDirY = edy,
                 endDirX = edx,
                 endDirY = edy,
-                flare = 1.12f,
-                tension0 = 0.36f,
-                tension1 = 0.30f,
+                flare = 1.38f,
+                tension0 = 0.42f,
+                tension1 = 0.34f,
                 softRoot = false,
                 parentId = node.person.id,
                 childId = child.person.id,
@@ -1788,11 +1788,11 @@ object TreeLayoutEngine {
             )
             val isTerm = child.children.isEmpty()
             val wStart = when (node.level) {
-                1 -> max(7.2f, min(11f, node.incomingWidth * 0.78f))
-                else -> max(5.2f, node.incomingWidth * 0.78f)
+                1 -> max(11f, min(20f, node.incomingWidth * 0.86f))
+                else -> max(8f, node.incomingWidth * 0.82f)
             }
-            val wEnd = if (isTerm) 1.8f else max(6.4f, wStart * 0.74f)
-            child.incomingWidth = if (isTerm) 3.5f else max(6.8f, wStart * 0.74f)
+            val wEnd = if (isTerm) 2.0f else max(9f, wStart * 0.72f)
+            child.incomingWidth = if (isTerm) 4.4f else max(9.5f, wStart * 0.74f)
 
             val (tx, ty) = leafInteriorAnchor(child.stemX, child.stemY, child.tiltDeg, child.leafHeight, if (isTerm) 0.22f else 0.56f)
             val (sdx, sdy, edx, edy, t0, t1) = computeBranchDirections(
@@ -1809,7 +1809,7 @@ object TreeLayoutEngine {
                 startDirY = sdy,
                 endDirX = edx,
                 endDirY = edy,
-                flare = 1.16f,
+                flare = 1.42f,
                 tension0 = t0,
                 tension1 = t1,
                 parentId = node.person.id,
@@ -1861,8 +1861,8 @@ object TreeLayoutEngine {
         }
         // Always arrive collinearly with the child leaf's midrib orientation
         val endDeg = childTiltDeg
-        val t0 = if (isTrunkRoot) lerp(0.32f, 0.16f, s) else lerp(0.28f, 0.15f, s)
-        val t1 = if (isTrunkRoot) lerp(0.24f, 0.16f, s) else lerp(0.22f, 0.16f, s)
+        val t0 = if (isTrunkRoot) lerp(0.46f, 0.16f, s) else lerp(0.42f, 0.15f, s)
+        val t1 = if (isTrunkRoot) lerp(0.34f, 0.16f, s) else lerp(0.32f, 0.16f, s)
         val (sdx, sdy) = dirFromAngle(startDeg)
         val (edx, edy) = dirFromAngle(endDeg)
         return BranchCurveParams(sdx, sdy, edx, edy, t0, t1)
@@ -2761,13 +2761,14 @@ object TreeLayoutEngine {
                     val anchorX = trunkGeometry.centerX + frac * (trunkGeometry.topWidth * 0.28f)
                     val anchorY = trunkGeometry.topY + 4f + abs(frac) * 10f
                     val rootW = when {
-                        childCount <= 2 -> 30f
-                        childCount <= 4 -> 24f
-                        else -> 19f
+                        childCount <= 2 -> 46f
+                        childCount <= 4 -> 36f
+                        childCount <= 6 -> 29f
+                        else -> 24f
                     }
                     val isTerm = child.children.isEmpty()
-                    val endW = if (isTerm) 1.8f else max(7.8f, rootW * 0.56f)
-                    child.incomingWidth = if (isTerm) 3.8f else max(8.5f, rootW * 0.56f)
+                    val endW = if (isTerm) 2.0f else max(13f, rootW * 0.58f)
+                    child.incomingWidth = if (isTerm) 4.4f else max(14f, rootW * 0.58f)
 
                     val (tx, ty) = leafInteriorAnchor(child.stemX, child.stemY, child.tiltDeg, child.leafHeight, if (isTerm) 0.22f else 0.56f)
                     val (sdx, sdy, edx, edy, t0, t1) = computeBranchDirections(
@@ -2776,14 +2777,14 @@ object TreeLayoutEngine {
                     limbs += OakLimb(
                         waypoints = listOf(
                             BranchWaypoint(anchorX, anchorY, rootW),
-                            BranchWaypoint(child.stemX, child.stemY, if (isTerm) 2.4f else max(endW, rootW * 0.72f)),
+                            BranchWaypoint(child.stemX, child.stemY, if (isTerm) 3.2f else max(endW, rootW * 0.76f)),
                             BranchWaypoint(tx, ty, endW),
                         ),
                         startDirX = sdx,
                         startDirY = sdy,
                         endDirX = edx,
                         endDirY = edy,
-                        flare = 1.22f,
+                        flare = 1.52f,
                         tension0 = t0,
                         tension1 = t1,
                         softRoot = false,
@@ -2816,11 +2817,11 @@ object TreeLayoutEngine {
                     )
                     val isTerm = child.children.isEmpty()
                     val wStart = when (node.level) {
-                        1 -> max(7.2f, min(11f, node.incomingWidth * 0.78f))
-                        else -> max(5.2f, node.incomingWidth * 0.78f)
+                        1 -> max(11f, min(20f, node.incomingWidth * 0.86f))
+                        else -> max(8f, node.incomingWidth * 0.82f)
                     }
-                    val wEnd = if (isTerm) 1.8f else max(6.4f, wStart * 0.74f)
-                    child.incomingWidth = if (isTerm) 3.5f else max(6.8f, wStart * 0.74f)
+                    val wEnd = if (isTerm) 2.0f else max(9f, wStart * 0.72f)
+                    child.incomingWidth = if (isTerm) 4.4f else max(9.5f, wStart * 0.74f)
 
                     val (tx, ty) = leafInteriorAnchor(child.stemX, child.stemY, child.tiltDeg, child.leafHeight, if (isTerm) 0.22f else 0.56f)
                     val (sdx, sdy, edx, edy, t0, t1) = computeBranchDirections(
@@ -2830,14 +2831,14 @@ object TreeLayoutEngine {
                     limbs += OakLimb(
                         waypoints = listOf(
                             BranchWaypoint(exitX, exitY, wStart),
-                            BranchWaypoint(child.stemX, child.stemY, if (isTerm) 2.4f else max(wEnd, wStart * 0.72f)),
+                            BranchWaypoint(child.stemX, child.stemY, if (isTerm) 3.2f else max(wEnd, wStart * 0.74f)),
                             BranchWaypoint(tx, ty, wEnd),
                         ),
                         startDirX = sdx,
                         startDirY = sdy,
                         endDirX = edx,
                         endDirY = edy,
-                        flare = 1.16f,
+                        flare = 1.42f,
                         tension0 = t0,
                         tension1 = t1,
                         parentId = node.person.id,

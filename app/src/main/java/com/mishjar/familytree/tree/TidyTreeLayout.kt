@@ -618,8 +618,9 @@ object TidyTreeLayout {
             node.companionCx.forEachIndexed { k, _ -> node.companionCx[k] += centerX }
         }
 
-        val limbW0Base = 9f * max(0.72f, scale)
-        val limbW1Base = 4.2f * max(0.72f, scale)
+        val limbW0Base = 13f * max(0.72f, scale)
+        val limbW1Base = 5.4f * max(0.72f, scale)
+        val limbW1Leaf = 1.9f
 
         fun emitOrganicLimb(
             parentId: String,
@@ -643,7 +644,7 @@ object TidyTreeLayout {
             val chord = hypot(endX - curveStartX, endY - curveStartY).coerceAtLeast(1f)
             // Control offset is measured in pixels (not chord fractions): the curve stays
             // strictly inside the empty inter-row band even for very wide horizontal spans.
-            val control = (0.42f * gap).coerceAtMost(chord * 0.86f)
+            val control = (0.54f * gap).coerceAtMost(chord * 0.86f)
             val tension = (control / chord).coerceIn(0.001f, 0.86f)
             limbs += OakLimb(
                 waypoints = listOf(
@@ -654,7 +655,7 @@ object TidyTreeLayout {
                 startDirY = -1f,
                 endDirX = 0f,
                 endDirY = -1f,
-                flare = 1.16f,
+                flare = 1.40f,
                 softRoot = softRoot,
                 tension0 = tension,
                 tension1 = tension,
@@ -797,7 +798,7 @@ object TidyTreeLayout {
                             startX = sx, startY = sy, leadY = crownLeadY,
                             curveStartX = sx, curveStartY = crownLeadY,
                             endX = childStemX, endY = childStemY,
-                            w0 = limbW0Base * 1.25f, w1 = limbW1Base,
+                            w0 = limbW0Base * 1.9f, w1 = if (child.children.isEmpty()) limbW1Leaf else limbW1Base * 1.15f,
                             softRoot = true,
                             parentRow = parent.row, childRow = child.row,
                             leafLink = child.children.isEmpty(),
@@ -813,7 +814,7 @@ object TidyTreeLayout {
                             startX = sx, startY = sy, leadY = null,
                             curveStartX = sx, curveStartY = sy,
                             endX = childStemX, endY = childStemY,
-                            w0 = limbW0Base * 1.25f, w1 = limbW1Base,
+                            w0 = limbW0Base * 1.9f, w1 = if (child.children.isEmpty()) limbW1Leaf else limbW1Base * 1.15f,
                             softRoot = true,
                             parentRow = parent.row, childRow = child.row,
                             leafLink = child.children.isEmpty(),
@@ -828,7 +829,7 @@ object TidyTreeLayout {
                         startX = ex, startY = ey, leadY = leadY,
                         curveStartX = ex, curveStartY = leadY,
                         endX = childStemX, endY = childStemY,
-                        w0 = limbW0Base, w1 = limbW1Base,
+                        w0 = limbW0Base, w1 = if (child.children.isEmpty()) limbW1Leaf else limbW1Base,
                         softRoot = false,
                         parentRow = parent.row, childRow = child.row,
                         leafLink = child.children.isEmpty(),
