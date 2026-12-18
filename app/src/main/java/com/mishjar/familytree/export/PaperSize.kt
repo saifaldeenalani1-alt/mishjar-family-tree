@@ -40,7 +40,8 @@ enum class PaperSize(
 
 data class PrintOptions(
     val paper: PaperSize = PaperSize.A2,
-    val landscape: Boolean = true,
+    // The poster design is portrait; printed pages stay portrait.
+    val landscape: Boolean = false,
 )
 
 data class PngOptions(

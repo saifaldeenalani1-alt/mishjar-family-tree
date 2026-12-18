@@ -69,9 +69,9 @@ fun PrintDialog(
     onSavePdf: (PrintOptions) -> Unit,
     onSharePdf: (PrintOptions) -> Unit,
 ) {
-    val portraitByShape = remember(layout) { layout.bounds.height > layout.bounds.width * 1.15f }
     var paper by remember { mutableStateOf(PaperSize.A2) }
-    var landscape by remember { mutableStateOf(!portraitByShape) }
+    // The poster design is portrait, so the printable page always stays portrait.
+    val landscape = false
 
     val recommended = remember(layout, landscape) { recommendPaper(layout, landscape) }
     val namePt = remember(layout, paper, landscape) { estimateNamePt(layout, paper, landscape) }
@@ -145,16 +145,10 @@ fun PrintDialog(
                 Spacer(Modifier.height(14.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OrientationChoice(
-                        label = stringResource(R.string.landscape),
-                        selected = landscape,
-                        modifier = Modifier.weight(1f),
-                        onClick = { landscape = true },
-                    )
-                    OrientationChoice(
                         label = stringResource(R.string.portrait),
-                        selected = !landscape,
+                        selected = true,
                         modifier = Modifier.weight(1f),
-                        onClick = { landscape = false },
+                        onClick = {},
                     )
                 }
 

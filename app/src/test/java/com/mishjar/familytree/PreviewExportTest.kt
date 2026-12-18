@@ -674,25 +674,230 @@ class PreviewExportTest {
                    |</g>""".trimMargin()
             }
 
-            plaquesSvg = layout.trunkGeometry?.plaques?.joinToString("\n") { plaque ->
+            val trunkGeom = layout.trunkGeometry
+            plaquesSvg = trunkGeom?.plaques?.joinToString("\n") { plaque ->
                 val label = shortArabicLeafName(plaque.person.name)
                 val cx = plaque.cx
                 val cy = plaque.cy
-                val pw = plaque.width
-                val ph = plaque.height
-                val outerD = cartoucheSvgD(cx, cy, pw, ph)
-                val innerD = cartoucheSvgD(cx, cy, pw - 7f, ph - 6.5f)
-                val fillUrl = if (plaque.isTopTrunk) "url(#cartoucheTop)" else "url(#cartoucheFill)"
-                val strokeColor = if (plaque.isTopTrunk) "#7D5618" else "#8B6422"
-                val strokeW = if (plaque.isTopTrunk) "2.2" else "1.8"
-                val fs = minOf(ph * 0.56f, 24f).let { s -> if (label.length > 8) s * 0.85f else s }
-                """<g>
-                   |  <path d="$outerD" fill="rgba(26,15,5,0.28)" transform="translate(0,3)"/>
-                   |  <path d="$outerD" fill="$fillUrl" stroke="$strokeColor" stroke-width="$strokeW"/>
-                   |  <path d="$innerD" fill="none" stroke="rgba(214,181,104,0.82)" stroke-width="0.85"/>
-                   |  <text x="$cx" y="$cy" text-anchor="middle" dominant-baseline="central" font-family="Sakkal Majalla, Amiri, Arial" font-weight="700" font-size="$fs" fill="#241408">${esc(label)}</text>
-                   |</g>""".trimMargin()
+                if (plaque.isTopTrunk) {
+                    // Rosette medallion holding the top ancestor's name
+                    val topLimit = trunkGeom.topY + 4f
+                    val belowLimit = if (plaque.indexFromBottom > 0) {
+                        val below = trunkGeom.plaques[plaque.indexFromBottom - 1]
+                        below.cy - below.height * 0.5f - 5f
+                    } else (trunkGeom.bottomY + 60f)
+                    val avail = (belowLimit - topLimit).coerceAtLeast(56f)
+                    val radius = if (plaque.totalCount == 1) 50f else minOf(46f, avail * 0.5f).coerceAtLeast(26f)
+                    val mcy = if (plaque.indexFromBottom == 0) plaque.cy else minOf(plaque.cy, belowLimit - radius - 2f)
+                    val petals = (0 until 18).joinToString("\n") { i ->
+                        val a = Math.toRadians(i * 20.0)
+                        val px = cx + kotlin.math.cos(a).toFloat() * radius * 0.95f
+                        val py = mcy + kotlin.math.sin(a).toFloat() * radius * 0.95f
+                        val col = if (i % 2 == 0) "#C79A3E" else "#2F5D8C"
+                        """<circle cx="$px" cy="$py" r="${radius * 0.135f}" fill="$col" stroke="#6E4E18" stroke-width="0.7"/><circle cx="$px" cy="$py" r="${radius * 0.135f}" fill="none" stroke="#6E4E18" stroke-width="0.7"/>"""
+                    }
+                    val mfs = radius * 0.62f
+                    """<g id="trunk-medallion">
+                       |  $petals
+                       |  <circle cx="${cx + 1.5f}" cy="${mcy + 3f}" r="${radius * 0.88f}" fill="rgba(26,15,5,0.25)"/>
+                       |  <circle cx="$cx" cy="$mcy" r="${radius * 0.86f}" fill="url(#cartoucheTop)" stroke="#7A5518" stroke-width="2.4"/>
+                       |  <circle cx="$cx" cy="$mcy" r="${radius * 0.74f}" fill="none" stroke="#C79A3E" stroke-width="0.9"/>
+                       |  <text x="$cx" y="$mcy" text-anchor="middle" dominant-baseline="central" font-family="Sakkal Majalla, Amiri, Arial" font-weight="700" font-size="$mfs" fill="#2A1808">${esc(label)}</text>
+                       |  <line x1="${cx - radius * 0.28f}" y1="${mcy + radius * 0.40f}" x2="${cx + radius * 0.28f}" y2="${mcy + radius * 0.40f}" stroke="#B0822E" stroke-width="1.4"/>
+                       |</g>""".trimMargin()
+                } else {
+                    val pw = plaque.width
+                    val ph = plaque.height
+                    val rad = ph * 0.42f
+                    val fs = minOf(ph * 0.56f, 24f).let { s -> if (label.length > 8) s * 0.85f else s }
+                    """<g>
+                       |  <rect x="${cx - pw * 0.5f}" y="${cy - ph * 0.5f + 3f}" width="$pw" height="$ph" rx="$rad" fill="rgba(26,15,5,0.31)"/>
+                       |  <rect x="${cx - pw * 0.5f}" y="${cy - ph * 0.5f}" width="$pw" height="$ph" rx="$rad" fill="url(#cartoucheFill)" stroke="#8B6422" stroke-width="1.9"/>
+                       |  <rect x="${cx - pw * 0.5f + 3.4f}" y="${cy - ph * 0.5f + 3.2f}" width="${pw - 6.8f}" height="${ph - 6.4f}" rx="${(rad - 3.4f).coerceAtLeast(1f)}" fill="none" stroke="#D6B568" stroke-width="0.85"/>
+                       |  <text x="$cx" y="$cy" text-anchor="middle" dominant-baseline="central" font-family="Sakkal Majalla, Amiri, Arial" font-weight="700" font-size="$fs" fill="#241408">${esc(label)}</text>
+                       |  <polygon points="${cx - pw * 0.5f - 1f},${cy - 3.6f} ${cx - pw * 0.5f + 2.6f},$cy ${cx - pw * 0.5f - 1f},${cy + 3.6f} ${cx - pw * 0.5f - 4.6f},$cy" fill="#D9AB4E" stroke="#6B4917" stroke-width="1"/>
+                       |  <polygon points="${cx + pw * 0.5f + 1f},${cy - 3.6f} ${cx + pw * 0.5f + 4.6f},$cy ${cx + pw * 0.5f + 1f},${cy + 3.6f} ${cx + pw * 0.5f - 2.6f},$cy" fill="#D9AB4E" stroke="#6B4917" stroke-width="1"/>
+                       |</g>""".trimMargin()
+                }
             }.orEmpty()
+        }
+
+        val frameSvg: String
+        val cartouchesSvg: String
+        val grassSvg: String
+        val foliageSvg: String
+        val infoPanelSvg: String
+        if (tree.style.isGeometric) {
+            frameSvg = ""; cartouchesSvg = ""; grassSvg = ""; foliageSvg = ""; infoPanelSvg = ""
+        } else {
+            val pb = layout.posterBounds
+            val isMeadowStyle = tree.style == TreeStyle.MEADOW_SKY
+
+            // Ornate tiled arabesque border
+            frameSvg = buildString {
+                val inset = 20f
+                val band = 44f
+                val left = pb.left + inset
+                val top = pb.top + inset
+                val right = pb.right - inset
+                val bottom = pb.bottom - inset
+                val cream = if (isMeadowStyle) "#F8F1DE" else "#F6EDD8"
+                val tile = 44f
+                append("<g id=\"ornate-frame\">")
+                append("""<rect x="$left" y="$top" width="${right - left}" height="$band" fill="$cream"/><rect x="$left" y="${bottom - band}" width="${right - left}" height="$band" fill="$cream"/><rect x="$left" y="$top" width="$band" height="${bottom - top}" fill="$cream"/><rect x="${right - band}" y="$top" width="$band" height="${bottom - top}" fill="$cream"/>""")
+                fun diamondTile(cx: Float, cy: Float) = """<polygon points="$cx,${cy - 13f} ${cx + 13f},$cy $cx,${cy + 13f} ${cx - 13f},$cy" fill="#E7F0EC" stroke="#2E7C7A" stroke-width="1.7"/><polygon points="$cx,${cy - 6.2f} ${cx + 6.2f},$cy $cx,${cy + 6.2f} ${cx - 6.2f},$cy" fill="#C79A3E"/><circle cx="$cx" cy="$cy" r="2.3" fill="#9E2B2B"/><circle cx="$cx" cy="${cy - 18f}" r="1.5" fill="#C79A3E"/><circle cx="$cx" cy="${cy + 18f}" r="1.5" fill="#C79A3E"/>"""
+                fun flowerTile(cx: Float, cy: Float): String {
+                    val petals = (0 until 8).joinToString("") { i ->
+                        val a = Math.toRadians(i * 45.0)
+                        "<circle cx=\"${cx + kotlin.math.cos(a).toFloat() * 8.5f}\" cy=\"${cy + kotlin.math.sin(a).toFloat() * 8.5f}\" r=\"2.9\" fill=\"#2E7C7A\"/>"
+                    }
+                    return "$petals<circle cx=\"$cx\" cy=\"$cy\" r=\"5.4\" fill=\"#C79A3E\" stroke=\"#7A5518\" stroke-width=\"0.9\"/><circle cx=\"$cx\" cy=\"$cy\" r=\"2.2\" fill=\"#9E2B2B\"/>"
+                }
+                fun drawRow(y: Float) {
+                    val n = ((right - left) / tile).toInt()
+                    val start = left + ((right - left) - n * tile) * 0.5f
+                    for (i in 0 until n) {
+                        val cx = start + tile * (i + 0.5f)
+                        append(if (i % 2 == 0) diamondTile(cx, y) else flowerTile(cx, y))
+                    }
+                }
+                fun drawCol(x: Float) {
+                    val n = ((bottom - top) / tile).toInt()
+                    val start = top + ((bottom - top) - n * tile) * 0.5f
+                    for (i in 0 until n) {
+                        val cy = start + tile * (i + 0.5f)
+                        append(if (i % 2 == 0) diamondTile(x, cy) else flowerTile(x, cy))
+                    }
+                }
+                val topY = top + band * 0.5f
+                val botY = bottom - band * 0.5f
+                val leftX = left + band * 0.5f
+                val rightX = right - band * 0.5f
+                drawRow(topY)
+                drawRow(botY)
+                drawCol(leftX)
+                drawCol(rightX)
+                fun corner(cx: Float, cy: Float) {
+                    append("<rect x=\"${cx - band * 0.5f}\" y=\"${cy - band * 0.5f}\" width=\"$band\" height=\"$band\" fill=\"$cream\"/>")
+                    for (i in 0 until 8) {
+                        val a = Math.toRadians(i * 45.0)
+                        append("<circle cx=\"${cx + kotlin.math.cos(a).toFloat() * 11.5f}\" cy=\"${cy + kotlin.math.sin(a).toFloat() * 11.5f}\" r=\"4.2\" fill=\"#C79A3E\"/>")
+                    }
+                    append("<circle cx=\"$cx\" cy=\"$cy\" r=\"8.2\" fill=\"#2E7C7A\" stroke=\"#7A5518\" stroke-width=\"1\"/><circle cx=\"$cx\" cy=\"$cy\" r=\"3.6\" fill=\"#9E2B2B\"/>")
+                }
+                corner(leftX, topY); corner(rightX, topY); corner(leftX, botY); corner(rightX, botY)
+                append("""<rect x="$left" y="$top" width="${right - left}" height="${bottom - top}" fill="none" stroke="#7A5518" stroke-width="2.6"/><rect x="${left + 4f}" y="${top + 4f}" width="${right - left - 8f}" height="${bottom - top - 8f}" fill="none" stroke="#C79A3E" stroke-width="1"/><rect x="${left + band}" y="${top + band}" width="${right - left - band * 2f}" height="${bottom - top - band * 2f}" fill="none" stroke="#7A5518" stroke-width="2.2"/><rect x="${left + band + 4f}" y="${top + band + 4f}" width="${right - left - band * 2f - 8f}" height="${bottom - top - band * 2f - 8f}" fill="none" stroke="#C79A3E" stroke-width="1"/>""")
+                append("</g>")
+            }
+
+            // Two pointed-arch verse cartouches flanking the title
+            cartouchesSvg = buildString {
+                fun archD(cx: Float, cy: Float, ww: Float, hh: Float): String {
+                    val hw = ww / 2f; val h2 = hh / 2f
+                    return "M $cx,${cy - h2} C ${cx + hw * 0.42f},${cy - h2 * 0.88f} ${cx + hw * 0.86f},${cy - h2 * 0.72f} ${cx + hw},${cy - h2 * 0.46f} " +
+                        "L ${cx + hw},${cy + h2 * 0.60f} C ${cx + hw * 0.86f},${cy + h2 * 0.78f} ${cx + hw * 0.40f},${cy + h2 * 0.88f} $cx,${cy + h2} " +
+                        "C ${cx - hw * 0.40f},${cy + h2 * 0.88f} ${cx - hw * 0.86f},${cy + h2 * 0.78f} ${cx - hw},${cy + h2 * 0.60f} " +
+                        "L ${cx - hw},${cy - h2 * 0.46f} C ${cx - hw * 0.86f},${cy - h2 * 0.72f} ${cx - hw * 0.42f},${cy - h2 * 0.88f} $cx,${cy - h2} Z"
+                }
+                val cw = 184f; val chh = 252f; val ccy = pb.top + 326f
+                val leftCx = pb.left + 158f
+                val rightCx = pb.right - 158f
+                fun clear(cx: Float): Boolean = layout.cards.none { c ->
+                    c.x < cx + cw * 0.5f + 10f && c.x + c.width > cx - cw * 0.5f - 10f &&
+                        c.y < ccy + chh * 0.5f + 12f && c.y + c.height > ccy - chh * 0.5f - 12f
+                }
+                val ink = if (isMeadowStyle) "#33210E" else "#3A2513"
+                val headingColor = if (isMeadowStyle) "#7A5518" else "#7D5618"
+                fun cartouche(cx: Float, heading: String, lines: List<String>) {
+                    val oD = archD(cx, ccy, cw, chh)
+                    val iD = archD(cx, ccy, cw - 11f, chh - 14f)
+                    append("<g><path d=\"$oD\" fill=\"rgba(26,15,5,0.19)\" transform=\"translate(2.5,3.5)\"/>")
+                    append("<path d=\"$oD\" fill=\"url(#cartoucheFill)\" stroke=\"#835A1C\" stroke-width=\"2.4\"/>")
+                    append("<path d=\"$iD\" fill=\"none\" stroke=\"#C79A3E\" stroke-width=\"0.9\"/>")
+                    append("<polygon points=\"$cx,${ccy - chh * 0.5f - 5.6f} ${cx + 4.6f},${ccy - chh * 0.5f - 1f} $cx,${ccy - chh * 0.5f + 3.6f} ${cx - 4.6f},${ccy - chh * 0.5f - 1f}\" fill=\"#D9AB4E\" stroke=\"#6B4917\" stroke-width=\"1\"/>")
+                    append("<polygon points=\"$cx,${ccy + chh * 0.5f - 3.6f} ${cx + 4.6f},${ccy + chh * 0.5f + 1f} $cx,${ccy + chh * 0.5f + 5.6f} ${cx - 4.6f},${ccy + chh * 0.5f + 1f}\" fill=\"#D9AB4E\" stroke=\"#6B4917\" stroke-width=\"1\"/>")
+                    val headY = ccy - chh * 0.285f
+                    append("<text x=\"$cx\" y=\"$headY\" text-anchor=\"middle\" dominant-baseline=\"central\" font-family=\"Tajawal, Sakkal Majalla, Arial\" font-weight=\"700\" font-size=\"18\" fill=\"$headingColor\">${esc(heading)}</text>")
+                    val ruleY = headY + 13f
+                    append("<line x1=\"${cx - 46f}\" y1=\"$ruleY\" x2=\"${cx - 8f}\" y2=\"$ruleY\" stroke=\"#B0822E\" stroke-width=\"1\"/><line x1=\"${cx + 8f}\" y1=\"$ruleY\" x2=\"${cx + 46f}\" y2=\"$ruleY\" stroke=\"#B0822E\" stroke-width=\"1\"/>")
+                    append("<polygon points=\"$cx,${ruleY - 2.6f} ${cx + 2.6f},$ruleY $cx,${ruleY + 2.6f} ${cx - 2.6f},$ruleY\" fill=\"#D9AB4E\"/>")
+                    var y = ruleY + 24f
+                    lines.forEach { line ->
+                        val fs = if (line.length > 22) 16f else 19f
+                        append("<text x=\"$cx\" y=\"$y\" text-anchor=\"middle\" dominant-baseline=\"central\" font-family=\"Amiri, Sakkal Majalla, Arial\" font-size=\"$fs\" fill=\"$ink\">${esc(line)}</text>")
+                        y += 25f
+                    }
+                    append("</g>")
+                }
+                if (clear(rightCx)) cartouche(rightCx, "قال الله تعالى", listOf("إِنَّا خَلَقْنَاكُمْ", "مِنْ ذَكَرٍ وَأُنْثَىٰ", "وَجَعَلْنَاكُمْ شُعُوبًا", "وَقَبَائِلَ لِتَعَارَفُوا", "إِنَّ أَكْرَمَكُمْ عِنْدَ اللَّهِ", "أَتْقَاكُمْ"))
+                if (clear(leftCx)) cartouche(leftCx, "قال رسول الله ﷺ", listOf("تَعَلَّمُوا مِنْ أَنْسَابِكُمْ", "مَا تَصِلُونَ بِهِ", "أَرْحَامَكُمْ", "فَإِنَّ صِلَةَ الرَّحِمِ", "مَحَبَّةٌ فِي الْأَهْلِ", "مَثْرَاةٌ فِي الْمَالِ"))
+            }
+
+            // Grass mound at the foot of the trunk
+            val trunk = layout.trunkGeometry
+            grassSvg = if (trunk == null) "" else buildString {
+                val cx = trunk.centerX
+                val baseY = trunk.rootBaseY - 4f
+                val rx = (trunk.bottomWidth * 1.5f).coerceIn(220f, 360f)
+                append("<g id=\"grass-base\"><ellipse cx=\"$cx\" cy=\"${baseY + 9f}\" rx=\"$rx\" ry=\"23\" fill=\"url(#grassMound)\"/>")
+                val colors = listOf("#2F6B2A", "#3E8433", "#55993B", "#74B04C", "#8FC05C")
+                val rnd = java.util.Random(0xA11CE + trunk.bottomWidth.toLong())
+                repeat(260) {
+                    val u = rnd.nextFloat() * 2f - 1f
+                    val bx = cx + u * rx * 0.94f
+                    val bh = (18f + rnd.nextFloat() * 34f) * (1f - 0.35f * kotlin.math.abs(u))
+                    val bend = (rnd.nextFloat() - 0.5f) * bh * 0.55f
+                    val col = colors[rnd.nextInt(colors.size)]
+                    append("<path d=\"M ${bx - 2.4f},${baseY + 8f} Q ${bx + bend * 0.3f},${baseY - bh * 0.5f} ${bx + bend},${baseY - bh} Q ${bx + bend * 0.5f + 1.8f},${baseY - bh * 0.45f} ${bx + 2.4f},${baseY + 8f} Z\" fill=\"$col\"/>")
+                }
+                append("</g>")
+            }
+
+            // Plain green foliage leaves around the branches
+            foliageSvg = CanopyFoliage.foliageLeaves(layout).joinToString("\n") { leaf ->
+                val hh = leaf.heightPx
+                val ww = hh * 0.68f
+                val uri = if (leaf.isOlive) oliveUri else emeraldUri
+                """<g transform="translate(${leaf.stemX},${leaf.stemY}) rotate(${leaf.tiltDeg})" opacity="${leaf.opacity}"><image href="$uri" x="${-ww * 0.5f}" y="${-hh * 0.96f}" width="$ww" height="$hh" preserveAspectRatio="none"/></g>"""
+            }
+
+            // Family overview block in lower-right corner
+            val cxInfo = pb.right - 252f
+            val maxWInfo = 300f
+            val topY = pb.bottom - 322f
+            val anyCard = layout.cards.any { c ->
+                c.x < cxInfo + maxWInfo * 0.5f + 12f && c.x + c.width > cxInfo - maxWInfo * 0.5f - 12f &&
+                    c.y < topY + 210f && c.y + c.height > topY - 40f
+            }
+            infoPanelSvg = if (anyCard) "" else buildString {
+                val headingColor = if (isMeadowStyle) "#F4DC9C" else "#7D5618"
+                val ink = if (isMeadowStyle) "#FFF8E2" else "#3A2513"
+                val halo = if (isMeadowStyle) "rgba(18,26,8,0.8)" else "none"
+                val haloAttr = if (isMeadowStyle) " stroke=\"$halo\" stroke-width=\"3\" paint-order=\"stroke\"" else ""
+                val ruleCol = if (isMeadowStyle) "#E5C46E" else "#9C7228"
+                append("<g id=\"info-panel\">")
+                append("<text x=\"$cxInfo\" y=\"$topY\" text-anchor=\"middle\" dominant-baseline=\"central\" font-family=\"Sakkal Majalla, Amiri, Arial\" font-weight=\"700\" font-size=\"30\" fill=\"$headingColor\"$haloAttr>نبذة عن العائلة</text>")
+                val ruleY = topY + 16f
+                append("<line x1=\"${cxInfo - 96f}\" y1=\"$ruleY\" x2=\"${cxInfo - 8f}\" y2=\"$ruleY\" stroke=\"$ruleCol\" stroke-width=\"1\"/><line x1=\"${cxInfo + 8f}\" y1=\"$ruleY\" x2=\"${cxInfo + 96f}\" y2=\"$ruleY\" stroke=\"$ruleCol\" stroke-width=\"1\"/><polygon points=\"$cxInfo,${ruleY - 3.2f} ${cxInfo + 3.2f},$ruleY $cxInfo,${ruleY + 3.2f} ${cxInfo - 3.2f},$ruleY\" fill=\"$ruleCol\"/>")
+                val lines = ArrayList<String>()
+                val desc = tree.description.trim()
+                if (desc.isNotEmpty()) {
+                    var cur = ""
+                    for (word in desc.split(Regex("\\s+"))) {
+                        val cand = if (cur.isEmpty()) word else "$cur $word"
+                        if (cand.length <= 28 || cur.isEmpty()) cur = cand else { lines += cur; cur = word; if (lines.size >= 5) break }
+                    }
+                    if (cur.isNotEmpty() && lines.size < 5) lines += cur
+                }
+                lines += "عدد الأفراد: ${tree.persons.size}"
+                lines += "عدد الأجيال: ${layout.generationCount.coerceAtLeast(1)}"
+                var y = ruleY + 28f
+                lines.forEach { line ->
+                    append("<text x=\"$cxInfo\" y=\"$y\" text-anchor=\"middle\" dominant-baseline=\"central\" font-family=\"Tajawal, Sakkal Majalla, Arial\" font-size=\"19\" fill=\"$ink\"$haloAttr>${esc(line)}</text>")
+                    y += 26f
+                }
+                append("</g>")
+            }
         }
 
         val sigStrokes = tree.designerSignatureStrokes.filter { it.points.size >= 4 }
@@ -759,16 +964,21 @@ class PreviewExportTest {
   <linearGradient id="cartoucheFill" x1="50%" y1="0%" x2="50%" y2="100%"><stop offset="0%" stop-color="#FFFDF5"/><stop offset="52%" stop-color="#F5E9CE"/><stop offset="100%" stop-color="#E6D4AE"/></linearGradient>
   <filter id="leafShadow" x="-15%" y="-15%" width="130%" height="130%"><feDropShadow dx="1.5" dy="3.5" stdDeviation="2.6" flood-color="#1A210F" flood-opacity="0.28"/></filter>
   <filter id="titleShadow" x="-10%" y="-10%" width="120%" height="120%"><feDropShadow dx="0" dy="2" stdDeviation="2.2" flood-color="#FFFFFF" flood-opacity="0.78"/></filter>
+  <radialGradient id="grassMound" cx="50%" cy="45%" r="60%"><stop offset="0%" stop-color="#A6D06C"/><stop offset="55%" stop-color="#74B04C"/><stop offset="100%" stop-color="#4C8A34"/></radialGradient>
 </defs>
 <image href="$posterUri" x="0" y="0" width="$w" height="$h" preserveAspectRatio="none"/>
-<text x="${w / 2}" y="118" text-anchor="middle" dominant-baseline="central" font-family="Aldhabi, Sakkal Majalla, Arial" font-size="94" fill="#2C1A0C" filter="url(#titleShadow)">${esc(tree.title)}</text>
-<text x="${w / 2}" y="182" text-anchor="middle" dominant-baseline="central" font-family="Sakkal Majalla, Arial" font-size="29" font-weight="700" fill="#4E3722" filter="url(#titleShadow)">${esc(tree.description)}</text>
-<text x="${w / 2}" y="232" text-anchor="middle" dominant-baseline="central" font-family="Arabic Typesetting, Sakkal Majalla, Arial" font-size="34" fill="#3A2513" opacity="0.92">﴿ يَا أَيُّهَا النَّاسُ إِنَّا خَلَقْنَاكُمْ مِنْ ذَكَرٍ وَأُنْثَىٰ وَجَعَلْنَاكُمْ شُعُوبًا وَقَبَائِلَ لِتَعَارَفُوا ۚ إِنَّ أَكْرَمَكُمْ عِنْدَ اللَّهِ أَتْقَاكُمْ ﴾</text>
+$frameSvg
+<text x="${w / 2}" y="126" text-anchor="middle" dominant-baseline="central" font-family="Aldhabi, Sakkal Majalla, Arial" font-size="72" fill="#2C1A0C" filter="url(#titleShadow)">${esc(tree.title)}</text>
+<text x="${w / 2}" y="174" text-anchor="middle" dominant-baseline="central" font-family="Sakkal Majalla, Arial" font-size="25" font-weight="700" fill="#4E3722" filter="url(#titleShadow)">${esc(tree.description)}</text>
+$cartouchesSvg
 <g id="dynamic-trunk">$dynamicTrunk</g>
+$grassSvg
 <g id="main-branches">$mainLimbsSvg</g>
 <g id="child-branches">$childLimbsSvg</g>
+<g id="foliage">$foliageSvg</g>
 <g id="person-leaves">$peopleSvg</g>
 <g id="trunk-founder">$plaquesSvg</g>
+$infoPanelSvg
 $sigSvg
 </svg></body></html>"""
 
