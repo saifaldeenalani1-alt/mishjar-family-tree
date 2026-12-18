@@ -98,6 +98,15 @@ object TidyTreeLayout {
         var subW = 0f
         var halfSpan = 0f
         var anchor = 0f
+
+        // Compact-layout bookkeeping (see computeCompact).
+        /** -1 = left of the trunk, +1 = right of it, 0 = on the trunk. */
+        var side = 0
+        /** Stable depth-first order used to keep every edge planar. */
+        var dfsOrder = 0
+        /** Widest row inside this subtree, used to balance the two sides. */
+        var rowWidths: Map<Int, Float> = emptyMap()
+
         var leftKids: List<TNode> = emptyList()
         var rightKids: List<TNode> = emptyList()
 
@@ -133,15 +142,47 @@ object TidyTreeLayout {
 
         val visited = HashSet<String>()
         val trunkIds = trunkChain.mapTo(HashSet()) { it.id }
-        val spine = trunkChain.mapIndexed { idx, p ->
+        val spine = ArrayList<TNode>(trunkChain.mapIndexed { idx, p ->
             TNode(p, idx).also {
                 it.spine = true
                 visited += p.id
             }
-        }
+        })
         for (i in 0 until spine.lastIndex) {
             spine[i].children += spine[i + 1]
             spine[i + 1].parent = spine[i]
+        }
+
+        // A family may only mark one or two ancestors as "trunk" even though the
+        // lineage continues for twenty generations. Follow the heaviest remaining
+        // child down to keep a real, centred trunk and to give every generation a
+        // balanced pair of sides instead of one enormous lateral branch.
+        val descendantCache = HashMap<String, Int>()
+        val visiting = HashSet<String>()
+        fun descendantCount(id: String): Int {
+            descendantCache[id]?.let { return it }
+            if (!visiting.add(id)) return 0
+            var total = 0
+            childMap[id]?.forEach { total += 1 + descendantCount(it.id) }
+            visiting.remove(id)
+            descendantCache[id] = total
+            return total
+        }
+        while (true) {
+            val cursor = spine.last()
+            val nextPerson = childMap[cursor.person.id].orEmpty()
+                .filter { it.id !in visited && it.id !in trunkIds }
+                .maxWithOrNull(
+                    compareBy<Person> { descendantCount(it.id) }
+                        .thenBy { childMap[it.id].orEmpty().size }
+                ) ?: break
+            val next = TNode(nextPerson, cursor.row + 1).also {
+                it.spine = true
+                visited += nextPerson.id
+            }
+            cursor.children += next
+            next.parent = cursor
+            spine += next
         }
         spine.last().topSpine = true
         val all = ArrayList<TNode>()
@@ -260,80 +301,147 @@ object TidyTreeLayout {
         }
     }
 
-    private fun computeTidy(forest: Forest, m: Metrics) {
+    /**
+     * Compact, balanced placement for trees too large for the legacy engines.
+     *
+     * The old spine-tidy core reserved a full horizontal column for every side branch and
+     * kept that column all the way down to the newest generation. With 20+ generations the
+     * columns accumulated into an endless horizontal band instead of a tree silhouette.
+     *
+     * This core lays out each generation row independently. Cards still follow a single
+     * depth-first order, so parents and children keep the same left-to-right order in every
+     * row and no limb can cross another one. Side branches alternate from one trunk
+     * generation to the next, which keeps both halves filled and the poster close to square.
+     *
+     * Returns the half width of the occupied area around the trunk axis (x = 0).
+     */
+    private fun computeCompact(
+        forest: Forest,
+        m: Metrics,
+        spineHalfAtRow: (Int) -> Float,
+    ): Float {
         val gap = m.siblingGap()
-        val splitGap = m.spineSplitGap()
+        val hGap = m.hGap()
 
-        fun computeSub(node: TNode) {
-            node.children.forEach { computeSub(it) }
-            val n = node.children.size
-            val childTotal = if (n == 0) 0f else node.children.sumOf { it.subW.toDouble() }.toFloat() + gap * (n - 1)
-            node.subW = max(node.groupW, childTotal)
-        }
-
-        fun computeSpine(node: TNode) {
-            val spineChild = node.children.firstOrNull { it.spine }
-            spineChild?.let { computeSpine(it) }
-            val side = node.children.filter { !it.spine }
-            side.forEach { computeSub(it) }
-            val left = ArrayList<TNode>()
-            val right = ArrayList<TNode>()
-            var leftW = 0f
-            var rightW = 0f
-            side.forEach { c ->
-                if (leftW <= rightW) {
-                    left += c
-                    leftW += c.subW + gap
-                } else {
-                    right += c
-                    rightW += c.subW + gap
+        // 1. Widest row in every subtree (used only to balance the two sides).
+        fun measure(node: TNode) {
+            node.children.forEach { measure(it) }
+            val widths = HashMap<Int, Float>()
+            val own = if (node.spine) {
+                node.w + node.spouseWs.sum() + hGap * node.spouseWs.size
+            } else {
+                node.groupW
+            }
+            widths[node.row] = own
+            node.children.forEach { child ->
+                child.rowWidths.forEach { (row, w) ->
+                    widths[row] = (widths[row] ?: 0f) + w + gap
                 }
             }
-            node.leftKids = left
-            node.rightKids = right
-            val L = if (left.isEmpty()) 0f else left.sumOf { it.subW.toDouble() }.toFloat() + gap * (left.size - 1)
-            val R = if (right.isEmpty()) 0f else right.sumOf { it.subW.toDouble() }.toFloat() + gap * (right.size - 1)
-            val boundary = if (spineChild != null) spineChild.halfSpan + gap else 0f
-            val base = if (spineChild != null) 0f else splitGap
-            node.halfSpan = max(max(node.leftExtent, node.rightExtent), boundary + base + max(L, R))
-            node.subW = 2f * node.halfSpan
+            node.rowWidths = widths
+            node.subW = widths.values.maxOrNull() ?: own
         }
-        computeSpine(forest.spine.first())
+        forest.all.forEach { measure(it) }
 
-        fun placeSub(node: TNode) {
-            val n = node.children.size
-            if (n == 0) return
-            val childTotal = node.children.sumOf { it.subW.toDouble() }.toFloat() + gap * (n - 1)
-            var cursor = node.anchor - childTotal * 0.5f
-            node.children.forEach { c ->
-                c.anchor = cursor + c.subW * 0.5f
-                placeSub(c)
-                cursor += c.subW + gap
-            }
+        // 2. Give every lateral branch a whole side. Keeping a subtree on a single side
+        //    is what guarantees that no limb ever crosses another one.
+        fun markSide(node: TNode, side: Int) {
+            node.side = side
+            node.children.forEach { if (!it.spine) markSide(it, side) }
+        }
+        var flip = 0
+        forest.spine.forEach { sp ->
+            sp.children.filter { !it.spine }.sortedByDescending { it.subW }
+                .forEachIndexed { index, child ->
+                    // The deepest side branch must alternate from one trunk generation
+                    // to the next. Otherwise every deep row grows on the same half of
+                    // the sheet and the silhouette stops looking like a tree.
+                    markSide(child, if ((index + flip) % 2 == 0) -1 else 1)
+                }
+            flip = 1 - flip
         }
 
-        fun placeSpine(node: TNode) {
-            val spineChild = node.children.firstOrNull { it.spine }
-            spineChild?.let {
-                it.anchor = 0f
-                placeSpine(it)
+        // 3. One stable preorder: left branches, trunk child, right branches.
+        //    This is the planarity guarantee: two subtrees keep their relative order
+        //    in every generation row, therefore their connectors cannot cross.
+        var order = 0
+        fun visit(node: TNode) {
+            node.dfsOrder = order++
+            node.children.filter { !it.spine && it.side == -1 }.forEach { visit(it) }
+            node.children.firstOrNull { it.spine }?.let { visit(it) }
+            node.children.filter { !it.spine && it.side == 1 }.forEach { visit(it) }
+        }
+        visit(forest.spine.first())
+
+        // 4. Trunk companions alternate left/right so one half is never crowded while
+        //    the other stays empty. Record how far they reach at each generation.
+        val spineExtLeft = FloatArray(forest.maxRow + 1)
+        val spineExtRight = FloatArray(forest.maxRow + 1)
+        forest.spine.forEach { sp ->
+            val base = spineHalfAtRow(sp.row)
+            var left = base + 6f
+            var right = base + 6f
+            sp.companionCx = FloatArray(sp.companions.size)
+            sp.companions.forEachIndexed { k, _ ->
+                val cw = sp.spouseWs[k]
+                if (k % 2 == 0) {
+                    sp.companionCx[k] = right + cw * 0.5f
+                    right += cw + hGap
+                } else {
+                    sp.companionCx[k] = -(left + cw * 0.5f)
+                    left += cw + hGap
+                }
             }
-            val boundary = if (spineChild != null) spineChild.halfSpan + gap else 0f
-            val base = if (spineChild != null) 0f else splitGap
-            var cursorL = -(boundary + base)
-            node.leftKids.reversed().forEach { c ->
-                c.anchor = cursorL - c.subW * 0.5f
-                placeSub(c)
-                cursorL -= c.subW + gap
-            }
-            var cursorR = boundary + base
-            node.rightKids.forEach { c ->
-                c.anchor = cursorR + c.subW * 0.5f
-                placeSub(c)
-                cursorR += c.subW + gap
+            spineExtLeft[sp.row] = left
+            spineExtRight[sp.row] = right
+        }
+
+        // 5. Compact every row against the trunk. Each row starts at the trunk edge,
+        //    so the width equals the busiest generation instead of the sum of all branches.
+        for (row in 0..forest.maxRow) {
+            var cursorL = -maxOf(spineHalfAtRow(row), spineExtLeft[row]) - gap
+            forest.all.filter { it.row == row && it.side == -1 }
+                .sortedByDescending { it.dfsOrder }
+                .forEach { node ->
+                    node.companionCx = FloatArray(node.companions.size)
+                    val leftEdge = cursorL - node.groupW
+                    // On the left half the companion sits further from the trunk than
+                    // the person, so spouse cards do not crowd the trunk side.
+                    val personLeft = leftEdge + node.groupW - node.tiltPad - node.w
+                    node.personCx = personLeft + node.w * 0.5f
+                    var c = personLeft - hGap
+                    node.companions.forEachIndexed { k, _ ->
+                        node.companionCx[k] = c - node.spouseWs[k] * 0.5f
+                        c -= node.spouseWs[k] + hGap
+                    }
+                    cursorL = leftEdge - gap
+                }
+
+            var cursorR = maxOf(spineHalfAtRow(row), spineExtRight[row]) + gap
+            forest.all.filter { it.row == row && it.side == 1 }
+                .sortedBy { it.dfsOrder }
+                .forEach { node ->
+                    node.companionCx = FloatArray(node.companions.size)
+                    val leftEdge = cursorR
+                    val personLeft = leftEdge + node.tiltPad
+                    node.personCx = personLeft + node.w * 0.5f
+                    var c = personLeft + node.w + hGap
+                    node.companions.forEachIndexed { k, _ ->
+                        node.companionCx[k] = c + node.spouseWs[k] * 0.5f
+                        c += node.spouseWs[k] + hGap
+                    }
+                    cursorR = leftEdge + node.groupW + gap
+                }
+        }
+
+        var halfWidth = 0f
+        forest.all.forEach { node ->
+            halfWidth = maxOf(halfWidth, abs(node.personCx) + node.w * 0.5f)
+            node.companionCx.forEachIndexed { k, cx ->
+                halfWidth = maxOf(halfWidth, abs(cx) + node.spouseWs[k] * 0.5f)
             }
         }
-        placeSpine(forest.spine.first())
+        return halfWidth
     }
 
     // ------------------------------------------------------------------
@@ -373,7 +481,7 @@ object TidyTreeLayout {
         val rowY = FloatArray(maxRow + 1) { g -> topRowY + (maxRow - g) * rowGap }
 
         // Dynamic trunk geometry (heights / plaques align with the tidy rows).
-        val trunkCount = trunkChain.size
+        val trunkCount = forest.spine.size
         val trunkTopIdx = trunkCount - 1
         val trunkPad = 34f
         val trunkTopY = rowY[trunkTopIdx] - trunkPad
@@ -426,9 +534,7 @@ object TidyTreeLayout {
             override fun leafScale(): Float = scale
         }
         sizeNodes(forest, metrics)
-        computeTidy(forest, metrics)
-
-        val halfW = forest.spine.first().halfSpan
+        val halfW = computeCompact(forest, metrics) { row -> dummyTrunk.widthAtY(rowY[row]) * 0.5f }
         val sideMargin = max(SIDE_MARGIN_MIN, leafW * 1.15f)
         val posterW = 2f * halfW + 2f * sideMargin
         val centerX = posterW * 0.5f
@@ -436,11 +542,12 @@ object TidyTreeLayout {
         // Plaques (one per trunk ancestor).
         val plaqueH = if (trunkCount == 1) 46f else min(40f, rowGap * 0.44f)
         val plaqueFont = min(plaqueH * 0.56f, 24f)
-        val plaqueMetrics = trunkChain.map { person ->
-            val label = shortArabicLeafName(person.name)
+        val plaqueMetrics = forest.spine.map { node ->
+            val label = shortArabicLeafName(node.person.name)
             Triple(label, plaqueH, plaqueFont)
         }
-        val plaques = trunkChain.mapIndexed { idx, person ->
+        val plaques = forest.spine.mapIndexed { idx, node ->
+            val person = node.person
             val cy = rowY[idx]
             val trunkWAtY = dummyTrunk.widthAtY(cy)
             val label = shortArabicLeafName(person.name)
@@ -469,9 +576,9 @@ object TidyTreeLayout {
 
         // Absolute placement for every node.
         forest.all.forEach { node ->
-            node.anchor += centerX
-            node.personCx = node.anchor
-            node.companionCx = FloatArray(node.companions.size)
+            node.personCx += centerX
+            node.anchor = node.personCx
+            node.companionCx.forEachIndexed { k, _ -> node.companionCx[k] += centerX }
         }
 
         val limbW0Base = 9f * max(0.72f, scale)
@@ -554,10 +661,8 @@ object TidyTreeLayout {
                     leafScale = scale,
                 )
                 cardIds += node.person.id
-                val edgeX = centerX + trunkHalfAt(baseY) + 10f
                 node.companions.forEachIndexed { k, sp ->
-                    val stemX = edgeX + leafW * 0.5f + k * (leafW + hGap)
-                    node.companionCx[k] = stemX
+                    val stemX = node.companionCx[k]
                     cards += PersonCard(
                         person = sp,
                         x = stemX - leafW * 0.5f,
@@ -574,15 +679,16 @@ object TidyTreeLayout {
                     )
                     cardIds += sp.id
                     // Short horizontal twig under the companion leaf row.
-                    val twigStartX = centerX + trunkHalfAt(baseY)
+                    val dir = if (stemX < centerX) -1f else 1f
+                    val twigStartX = centerX + dir * trunkHalfAt(baseY)
                     limbs += OakLimb(
                         waypoints = listOf(
                             BranchWaypoint(twigStartX, baseY + 2f, 5.2f * max(0.75f, scale)),
                             BranchWaypoint(stemX, baseY + 0.5f, 2.6f * max(0.75f, scale)),
                         ),
-                        startDirX = 1f,
+                        startDirX = dir,
                         startDirY = 0f,
-                        endDirX = 1f,
+                        endDirX = dir,
                         endDirY = 0f,
                         flare = 1.1f,
                         softRoot = true,
@@ -593,9 +699,7 @@ object TidyTreeLayout {
                     )
                 }
             } else {
-                val groupLeft = node.anchor - node.groupW * 0.5f + node.tiltPad
-                val pCx = groupLeft + node.w * 0.5f
-                node.personCx = pCx
+                val pCx = node.personCx
                 cards += PersonCard(
                     person = node.person,
                     x = pCx - node.w * 0.5f,
@@ -612,12 +716,10 @@ object TidyTreeLayout {
                 )
                 cardIds += node.person.id
                 if (node.children.isEmpty()) leafIds += node.person.id
-                var cur = groupLeft + node.w + hGap
                 node.companions.forEachIndexed { k, sp ->
                     val sw = node.spouseWs[k]
                     val sh = node.spouseHs[k]
-                    val cCx = cur + sw * 0.5f
-                    node.companionCx[k] = cCx
+                    val cCx = node.companionCx[k]
                     cards += PersonCard(
                         person = sp,
                         x = cCx - sw * 0.5f,
@@ -633,7 +735,6 @@ object TidyTreeLayout {
                         leafScale = scale,
                     )
                     cardIds += sp.id
-                    cur += sw + hGap
                 }
             }
         }
@@ -796,7 +897,7 @@ object TidyTreeLayout {
         val topPad = TOP_HEADER_CLEARANCE
         val maxRow = forest.maxRow
         val rowY = FloatArray(maxRow + 1) { g -> topPad + maxCardH + (maxRow - g) * rowGap }
-        val trunkCount = trunkChain.size
+        val trunkCount = forest.spine.size
         val trunkTopIdx = trunkCount - 1
 
         val metrics = object : Metrics {
@@ -830,9 +931,8 @@ object TidyTreeLayout {
             override fun leafScale(): Float = 1f
         }
         sizeNodes(forest, metrics)
-        computeTidy(forest, metrics)
-
-        val halfW = forest.spine.first().halfSpan
+        val spineHalfByRow = forest.spine.associate { it.row to it.w * 0.5f + 8f }
+        val halfW = computeCompact(forest, metrics) { row -> spineHalfByRow[row] ?: 48f }
         val sideMargin = 84f
         val posterW = 2f * halfW + 2f * sideMargin
         val centerX = posterW * 0.5f
@@ -845,9 +945,9 @@ object TidyTreeLayout {
         val cardById = HashMap<String, PersonCard>()
 
         forest.all.forEach { node ->
-            node.anchor += centerX
-            node.personCx = node.anchor
-            node.companionCx = FloatArray(node.companions.size)
+            node.personCx += centerX
+            node.anchor = node.personCx
+            node.companionCx.forEachIndexed { k, _ -> node.companionCx[k] += centerX }
         }
 
         fun addCard(
@@ -884,56 +984,52 @@ object TidyTreeLayout {
             if (node.spine) {
                 node.personCx = centerX
                 addCard(node.person, centerX, baseY, node.w, node.h, isSpouse = false, level = node.row, role = LeafRole.TRUNK_FOUNDER)
-                val rightEdge = centerX + node.w * 0.5f
-                var cur = rightEdge + hGap
                 node.companions.forEachIndexed { k, sp ->
                     val sw = node.spouseWs[k]
                     val sh = node.spouseHs[k]
-                    val cCx = cur + sw * 0.5f
-                    node.companionCx[k] = cCx
+                    val cCx = node.companionCx[k]
                     addCard(sp, cCx, baseY, sw, sh, isSpouse = true, level = node.row, role = LeafRole.COMPANION_SPOUSE)
-                    cur += sw + hGap
                 }
             } else {
-                val groupLeft = node.anchor - node.groupW * 0.5f
-                val pCx = groupLeft + node.w * 0.5f
-                node.personCx = pCx
+                val pCx = node.personCx
                 addCard(node.person, pCx, baseY, node.w, node.h, isSpouse = false, level = node.row, role = node.role)
                 if (node.children.isEmpty()) leafIds += node.person.id
-                var cur = groupLeft + node.w + hGap
                 node.companions.forEachIndexed { k, sp ->
                     val sw = node.spouseWs[k]
                     val sh = node.spouseHs[k]
-                    val cCx = cur + sw * 0.5f
-                    node.companionCx[k] = cCx
+                    val cCx = node.companionCx[k]
                     addCard(sp, cCx, baseY, sw, sh, isSpouse = true, level = node.row, role = LeafRole.COMPANION_SPOUSE)
-                    cur += sw + hGap
                 }
             }
         }
 
-        // Spouse bars (connected pair bars for every couple on the same row)
+        // Spouse bars always leave from the edge of the person card facing the partner,
+        // so alternating left/right companions never put a bar through a card.
         forest.all.forEach { node ->
             val p = cardById[node.person.id] ?: return@forEach
-            var prev = p
-            node.companions.forEachIndexed { k, sp ->
-                val sc = cardById[sp.id] ?: return@forEachIndexed
-                val cy = prev.centerY
+            var prevRight = p
+            var prevLeft = p
+            node.companions.forEach { sp ->
+                val sc = cardById[sp.id] ?: return@forEach
+                val goRight = sc.centerX >= p.centerX
+                val prev = if (goRight) prevRight else prevLeft
+                val fromX = if (goRight) prev.x + prev.width else prev.x
+                val toX = if (goRight) sc.x else sc.x + sc.width
+                val cy = p.centerY
                 geoPaths += GeoConnector(
-                    points = listOf(
-                        GeoPoint(prev.x + prev.width, cy),
-                        GeoPoint(sc.x, cy),
-                    ),
+                    points = listOf(GeoPoint(fromX, cy), GeoPoint(toX, cy)),
                     strokeWidth = 1.4f,
                     isMainSpine = false,
                     isSpouseBar = true,
                     cornerRadius = 0f,
                 )
-                prev = sc
+                if (goRight) prevRight = sc else prevLeft = sc
             }
         }
 
-        // Parent -> child orthogonal stepped connectors in the empty inter-row bands
+        // Parent -> child connectors stay inside the empty inter-row band. A straight
+        // segment is used (instead of a shared horizontal bus): with the DFS row order
+        // two such segments can never cross, and no two buses can overlap either.
         forest.all.forEach { parent ->
             val pCard = cardById[parent.person.id] ?: return@forEach
             val kids = parent.children
@@ -955,23 +1051,12 @@ object TidyTreeLayout {
                         cornerRadius = 0f,
                     )
                 } else {
-                    val busY = (parentTop + childBottom) * 0.5f
-                    val pts = if (abs(startX - endX) < 1.2f) {
-                        listOf(GeoPoint(startX, parentTop), GeoPoint(endX, childBottom))
-                    } else {
-                        listOf(
-                            GeoPoint(startX, parentTop),
-                            GeoPoint(startX, busY),
-                            GeoPoint(endX, busY),
-                            GeoPoint(endX, childBottom),
-                        )
-                    }
                     geoPaths += GeoConnector(
-                        points = pts,
+                        points = listOf(GeoPoint(startX, parentTop), GeoPoint(endX, childBottom)),
                         strokeWidth = 2.2f,
                         isMainSpine = false,
                         isSpouseBar = false,
-                        cornerRadius = 7f,
+                        cornerRadius = 0f,
                     )
                 }
                 links += TreeLink(

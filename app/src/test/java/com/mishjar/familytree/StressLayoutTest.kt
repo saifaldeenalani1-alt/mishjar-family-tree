@@ -244,6 +244,28 @@ class StressLayoutTest {
         assertEquals("Every person rendered once", tree.persons.size, layout.cards.map { it.person.id }.distinct().size)
         assertTrue("Generation count should be >= 20, was ${layout.generationCount}", layout.generationCount >= 20)
         assertTrue("$name/$style should have zero geometry conflicts: $report", report.clean)
+
+        // The compact engine must keep a tree-like silhouette instead of turning a
+        // 20+ generation family into an endless horizontal chain of cards.
+        val poster = layout.posterBounds
+        val aspect = maxOf(poster.width, poster.height) / minOf(poster.width, poster.height)
+        assertTrue("$name/$style poster should stay compact, was ${poster.width.toInt()}x${poster.height.toInt()}", aspect <= 2.4f)
+
+        val axis = poster.left + poster.width * 0.5f
+        val branchCards = layout.cards.filter { it.role != LeafRole.TRUNK_FOUNDER }
+        val leftCount = branchCards.count { it.centerX < axis - 1f }
+        val rightCount = branchCards.count { it.centerX > axis + 1f }
+        assertTrue("$name/$style should fill both canopy halves (L=$leftCount R=$rightCount)", leftCount > 0 && rightCount > 0)
+        val balance = minOf(leftCount, rightCount).toFloat() / maxOf(leftCount, rightCount)
+        assertTrue("$name/$style canopy should not be one-sided (L=$leftCount R=$rightCount)", balance >= 0.15f)
+
+        for (generation in 2 until layout.generationCount) {
+            val row = layout.cards.filter { it.level == generation && it.role != LeafRole.TRUNK_FOUNDER }
+            if (row.isEmpty()) continue
+            val rowLeft = row.count { it.centerX < axis - 1f }
+            val rowRight = row.count { it.centerX > axis + 1f }
+            assertTrue("$name/$style generation $generation should use both sides (L=$rowLeft R=$rowRight)", rowLeft > 0 && rowRight > 0)
+        }
     }
 
     @Test
