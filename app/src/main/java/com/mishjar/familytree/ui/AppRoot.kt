@@ -56,6 +56,8 @@ fun AppRoot(viewModel: MainViewModel = viewModel()) {
             autoCheckUpdates = autoCheckUpdates,
             onToggleAutoCheck = viewModel::setAutoUpdateCheck,
             onCheckUpdates = { viewModel.checkForUpdates(manual = true) },
+            onDownloadUpdate = viewModel::downloadUpdate,
+            onInstallUpdate = viewModel::installUpdate,
             onDismissUpdate = viewModel::dismissUpdate,
         )
     } else {

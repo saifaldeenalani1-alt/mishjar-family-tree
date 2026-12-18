@@ -106,6 +106,8 @@ object TidyTreeLayout {
         var dfsOrder = 0
         /** Widest row inside this subtree, used to balance the two sides. */
         var rowWidths: Map<Int, Float> = emptyMap()
+        /** Card count per row inside this subtree, used to fill both canopy halves. */
+        var rowCounts: Map<Int, Int> = emptyMap()
 
         var leftKids: List<TNode> = emptyList()
         var rightKids: List<TNode> = emptyList()
@@ -153,37 +155,10 @@ object TidyTreeLayout {
             spine[i + 1].parent = spine[i]
         }
 
-        // A family may only mark one or two ancestors as "trunk" even though the
-        // lineage continues for twenty generations. Follow the heaviest remaining
-        // child down to keep a real, centred trunk and to give every generation a
-        // balanced pair of sides instead of one enormous lateral branch.
-        val descendantCache = HashMap<String, Int>()
-        val visiting = HashSet<String>()
-        fun descendantCount(id: String): Int {
-            descendantCache[id]?.let { return it }
-            if (!visiting.add(id)) return 0
-            var total = 0
-            childMap[id]?.forEach { total += 1 + descendantCount(it.id) }
-            visiting.remove(id)
-            descendantCache[id] = total
-            return total
-        }
-        while (true) {
-            val cursor = spine.last()
-            val nextPerson = childMap[cursor.person.id].orEmpty()
-                .filter { it.id !in visited && it.id !in trunkIds }
-                .maxWithOrNull(
-                    compareBy<Person> { descendantCount(it.id) }
-                        .thenBy { childMap[it.id].orEmpty().size }
-                ) ?: break
-            val next = TNode(nextPerson, cursor.row + 1).also {
-                it.spine = true
-                visited += nextPerson.id
-            }
-            cursor.children += next
-            next.parent = cursor
-            spine += next
-        }
+        // The trunk is exactly the ancestors the user marked as trunk. Never promote
+        // ordinary descendants into it: their cards must stay on the branches where the
+        // family placed them. The compact placement below fans those branches evenly
+        // around the top of the real trunk instead.
         spine.last().topSpine = true
         val all = ArrayList<TNode>()
         all += spine
@@ -327,18 +302,24 @@ object TidyTreeLayout {
         fun measure(node: TNode) {
             node.children.forEach { measure(it) }
             val widths = HashMap<Int, Float>()
+            val counts = HashMap<Int, Int>()
             val own = if (node.spine) {
                 node.w + node.spouseWs.sum() + hGap * node.spouseWs.size
             } else {
                 node.groupW
             }
             widths[node.row] = own
+            counts[node.row] = 1 + node.companions.size
             node.children.forEach { child ->
                 child.rowWidths.forEach { (row, w) ->
                     widths[row] = (widths[row] ?: 0f) + w + gap
                 }
+                child.rowCounts.forEach { (row, c) ->
+                    counts[row] = (counts[row] ?: 0) + c
+                }
             }
             node.rowWidths = widths
+            node.rowCounts = counts
             node.subW = widths.values.maxOrNull() ?: own
         }
         forest.all.forEach { measure(it) }
@@ -349,14 +330,42 @@ object TidyTreeLayout {
             node.side = side
             node.children.forEach { if (!it.spine) markSide(it, side) }
         }
+        // Balance by the cards each branch contributes to every generation row. A single
+        // huge subtree must not claim the whole right half while the left half stays bare;
+        // alternating bare index is only a tie-breaker here. Whole subtrees still stay on
+        // one side, which is what keeps the limb graph planar.
+        val leftRows = FloatArray(forest.maxRow + 1)
+        val rightRows = FloatArray(forest.maxRow + 1)
         var flip = 0
         forest.spine.forEach { sp ->
-            sp.children.filter { !it.spine }.sortedByDescending { it.subW }
+            sp.children.filter { !it.spine }
+                .sortedWith(
+                    compareByDescending<TNode> { it.rowCounts.values.sum() }
+                        .thenByDescending { it.subW },
+                )
                 .forEachIndexed { index, child ->
-                    // The deepest side branch must alternate from one trunk generation
-                    // to the next. Otherwise every deep row grows on the same half of
-                    // the sheet and the silhouette stops looking like a tree.
-                    markSide(child, if ((index + flip) % 2 == 0) -1 else 1)
+                    var bestSide = -1
+                    var bestCost = Float.POSITIVE_INFINITY
+                    listOf(-1, 1).forEach { candidate ->
+                        var cost = 0f
+                        child.rowCounts.forEach { (row, count) ->
+                            val own = if (candidate == -1) leftRows[row] else rightRows[row]
+                            val other = if (candidate == -1) rightRows[row] else leftRows[row]
+                            val diff = own + count - other
+                            cost += diff * diff + count.toFloat() * 0.1f
+                        }
+                        // Alternate the starting side between trunk generations and branches.
+                        if (((index + flip) % 2 == 0) != (candidate == -1)) cost += 0.5f
+                        if (cost < bestCost) {
+                            bestCost = cost
+                            bestSide = candidate
+                        }
+                    }
+                    markSide(child, bestSide)
+                    child.rowCounts.forEach { (row, count) ->
+                        if (bestSide == -1) leftRows[row] += count.toFloat()
+                        else rightRows[row] += count.toFloat()
+                    }
                 }
             flip = 1 - flip
         }
@@ -432,6 +441,34 @@ object TidyTreeLayout {
                     }
                     cursorR = leftEdge + node.groupW + gap
                 }
+        }
+
+        // 6. Center every generation's occupied span on the trunk axis. Rows keep their
+        //    internal order and shift as a block, so parent/child connectors cannot cross.
+        //    Without this, one crowded row pushes the whole poster sideways and the tree
+        //    turns into a long horizontal strip instead of a balanced pine silhouette.
+        val spineRows = forest.spine.mapTo(HashSet()) { it.row }
+        for (row in 0..forest.maxRow) {
+            if (row in spineRows) continue // the sculpted trunk must stay centered
+            val rowCards = forest.all.filter { it.row == row && !it.spine }
+            if (rowCards.isEmpty()) continue
+            var minX = Float.POSITIVE_INFINITY
+            var maxX = Float.NEGATIVE_INFINITY
+            rowCards.forEach { node ->
+                minX = minOf(minX, node.personCx - node.w * 0.5f)
+                maxX = maxOf(maxX, node.personCx + node.w * 0.5f)
+                node.companionCx.forEachIndexed { k, cx ->
+                    minX = minOf(minX, cx - node.spouseWs[k] * 0.5f)
+                    maxX = maxOf(maxX, cx + node.spouseWs[k] * 0.5f)
+                }
+            }
+            if (minX < maxX) {
+                val shift = -(minX + maxX) * 0.5f
+                rowCards.forEach { node ->
+                    node.personCx += shift
+                    node.companionCx.forEachIndexed { k, _ -> node.companionCx[k] += shift }
+                }
+            }
         }
 
         var halfWidth = 0f

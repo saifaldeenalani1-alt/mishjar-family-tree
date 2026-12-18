@@ -1,9 +1,5 @@
 package com.mishjar.familytree.ui.home
 
-import android.content.Context
-import android.content.Intent
-import android.net.Uri
-import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -18,13 +14,15 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.OpenInNew
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.InstallMobile
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -33,7 +31,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -56,10 +53,10 @@ fun SettingsDialog(
     updateState: UpdateState,
     onToggleAutoCheck: (Boolean) -> Unit,
     onCheckNow: () -> Unit,
+    onDownload: () -> Unit,
+    onInstall: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val context = LocalContext.current
-
     Dialog(onDismissRequest = onDismiss) {
         Surface(
             shape = RoundedCornerShape(28.dp),
@@ -156,7 +153,7 @@ fun SettingsDialog(
                     }
                 }
 
-                UpdateStatus(context = context, state = updateState)
+                UpdateStatus(state = updateState, onDownload = onDownload, onInstall = onInstall)
 
                 if (updateState.lastCheckAt > 0L) {
                     Spacer(Modifier.height(8.dp))
@@ -196,7 +193,7 @@ fun SettingsDialog(
 }
 
 @Composable
-private fun UpdateStatus(context: Context, state: UpdateState) {
+private fun UpdateStatus(state: UpdateState, onDownload: () -> Unit, onInstall: () -> Unit) {
     val release = state.release
     when {
         release != null -> {
@@ -227,14 +224,54 @@ private fun UpdateStatus(context: Context, state: UpdateState) {
                         )
                     }
                     Spacer(Modifier.height(10.dp))
-                    Button(
-                        onClick = { openUrl(context, release.pageUrl.ifBlank { release.apkUrl.orEmpty() }) },
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = DeepGreen),
-                    ) {
-                        Icon(Icons.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(stringResource(R.string.update_open), fontWeight = FontWeight.Bold)
+                    if (state.downloading) {
+                        Text(
+                            text = stringResource(R.string.update_downloading, state.downloadProgress),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = InkMuted,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        LinearProgressIndicator(
+                            progress = { (state.downloadProgress / 100f).coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth(),
+                            color = DeepGreen,
+                            trackColor = GoldSoft,
+                        )
+                    } else if (state.downloadedApkPath != null) {
+                        Text(
+                            text = stringResource(R.string.update_downloaded),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = DeepGreen,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Button(
+                            onClick = onInstall,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = DeepGreen),
+                        ) {
+                            Icon(Icons.Outlined.InstallMobile, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.update_install), fontWeight = FontWeight.Bold)
+                        }
+                    } else {
+                        Button(
+                            onClick = onDownload,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = DeepGreen),
+                        ) {
+                            Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.update_download), fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    if (state.downloadError) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = if (release.apkUrl.isNullOrBlank()) stringResource(R.string.update_no_apk)
+                            else stringResource(R.string.update_download_failed),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
                     }
                 }
             }
@@ -258,11 +295,3 @@ private fun UpdateStatus(context: Context, state: UpdateState) {
     }
 }
 
-fun openUrl(context: Context, url: String) {
-    if (url.isBlank()) return
-    runCatching {
-        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-    }.onFailure {
-        Toast.makeText(context, R.string.update_open_error, Toast.LENGTH_SHORT).show()
-    }
-}

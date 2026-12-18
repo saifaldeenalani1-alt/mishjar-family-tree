@@ -8,6 +8,7 @@ import com.mishjar.familytree.data.SampleData
 import com.mishjar.familytree.data.TreeRepository
 import com.mishjar.familytree.update.ReleaseInfo
 import com.mishjar.familytree.update.UpdateChecker
+import com.mishjar.familytree.update.UpdateDownloader
 import com.mishjar.familytree.update.UpdatePreferences
 import com.mishjar.familytree.update.UpdateScheduler
 import com.mishjar.familytree.update.UpdateState
@@ -90,6 +91,45 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun dismissUpdate() {
         _updateState.value.release?.let { updatePrefs.skippedVersion = it.version }
         _updateState.value = UpdateState(lastCheckAt = updatePrefs.lastCheckAt)
+    }
+
+    fun downloadUpdate() {
+        val release = _updateState.value.release ?: return
+        if (_updateState.value.downloading) return
+        if (release.apkUrl.isNullOrBlank()) {
+            _updateState.value = _updateState.value.copy(downloadError = true)
+            return
+        }
+        _updateState.update { it.copy(downloading = true, downloadProgress = 0, downloadError = false) }
+        viewModelScope.launch {
+            val result = UpdateDownloader.downloadApk(getApplication(), release) { progress ->
+                _updateState.update { it.copy(downloadProgress = progress) }
+            }
+            result.fold(
+                onSuccess = { file ->
+                    _updateState.update {
+                        it.copy(
+                            downloading = false,
+                            downloadProgress = 100,
+                            downloadedApkPath = file.absolutePath,
+                            downloadError = false,
+                        )
+                    }
+                },
+                onFailure = {
+                    _updateState.update { it.copy(downloading = false, downloadError = true) }
+                },
+            )
+        }
+    }
+
+    fun installUpdate() {
+        val path = _updateState.value.downloadedApkPath ?: return
+        UpdateDownloader.installApk(getApplication(), path)
+    }
+
+    fun clearUpdateDownloadError() {
+        _updateState.update { it.copy(downloadError = false) }
     }
 
     fun setAutoUpdateCheck(enabled: Boolean) {

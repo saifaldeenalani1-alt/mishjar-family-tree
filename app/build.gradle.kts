@@ -15,8 +15,8 @@ android {
         applicationId = "com.mishjar.familytree"
         minSdk = 26
         targetSdk = 35
-        versionCode = 17
-        versionName = "3.8"
+        versionCode = 18
+        versionName = "3.9"
         vectorDrawables.useSupportLibrary = true
         // Repository used by the in-app update checker (must be reachable without auth).
         buildConfigField("String", "UPDATE_REPO", "\"saifaldeenalani1-alt/mishjar-family-tree\"")

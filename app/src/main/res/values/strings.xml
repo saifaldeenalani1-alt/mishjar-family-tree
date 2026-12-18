@@ -245,6 +245,12 @@
     <string name="update_available_notification">الإصدار %1$s من مشجر العائلة متوفر.</string>
     <string name="update_open">فتح صفحة التحديث</string>
     <string name="update_now">تحديث الآن</string>
+    <string name="update_download">تنزيل التحديث</string>
+    <string name="update_downloading">جارٍ تنزيل التحديث… %1$d%%</string>
+    <string name="update_downloaded">تم تنزيل التحديث وهو جاهز للتثبيت</string>
+    <string name="update_install">تثبيت التحديث</string>
+    <string name="update_download_failed">تعذر تنزيل التحديث. تأكد من اتصال الإنترنت ثم حاول مجدداً.</string>
+    <string name="update_no_apk">لم يتم العثور على ملف APK في الإصدار.</string>
     <string name="update_later">لاحقاً</string>
     <string name="update_last_checked">آخر تحقق: %1$s</string>
     <string name="update_repo">مستودع التحديثات: %1$s</string>
