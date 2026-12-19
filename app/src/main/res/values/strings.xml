@@ -249,6 +249,7 @@
     <string name="update_available_message">الإصدار %1$s متوفر الآن.</string>
     <string name="update_available_notification">الإصدار %1$s من مشجر العائلة متوفر.</string>
     <string name="update_open">فتح صفحة التحديث</string>
+    <string name="update_open_page">تنزيل التحديث</string>
     <string name="update_now">تحديث الآن</string>
     <string name="update_download">تنزيل التحديث</string>
     <string name="update_downloading">جارٍ تنزيل التحديث… %1$d%%</string>

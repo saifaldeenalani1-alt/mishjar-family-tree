@@ -110,11 +110,12 @@ object RadialTreeLayout {
         val maxLevel = allNodes.maxOf { it.level }
 
         // Deep families grow the poster instead of crushing the rings together.
-        // Cap the first-generation ring radius so the 1st circle isn't absurdly far from the medallion.
+        // Keep a readable minimum step, but cap the first ring so it never sits
+        // absurdly far from the medallion (e.g. a single-generation tree).
         val unconstrainedStep = (TARGET_RING - MEDALLION_RADIUS) / max(1, maxLevel)
         val firstRingRadius = MEDALLION_RADIUS + 22f
-        val maxFirstRing = 200f  // reasonable distance from center
-        val effectiveStep = min(unconstrainedStep, maxFirstRing - firstRingRadius)
+        val maxFirstRing = 260f  // keep the 1st circle close to the medallion
+        val effectiveStep = min(max(MIN_STEP, unconstrainedStep), maxFirstRing - firstRingRadius)
         val outerRadius = firstRingRadius + effectiveStep * max(1, maxLevel)
         val posterWidth = max(1500f, outerRadius * 2f + MARGIN * 2f)
         val posterHeight = max(2000f, outerRadius * 2f + HEADER + FOOTER)
@@ -148,24 +149,19 @@ object RadialTreeLayout {
                 node.children.map { it.weight.coerceAtLeast(1f).pow(0.58f) }
             }
             val total = weights.sum().coerceAtLeast(0.001f)
-            val totalNeed = node.children.sumOf { it.need.toDouble() }.toFloat().coerceAtLeast(0.001f)
             val available = end - start
-            // Ensure each child gets at least a minimum angular width so no branch
-            // collapses to zero width even when need totals exceed the available space.
-            val minPerChild = max(12f, available / max(1, node.children.size).coerceAtLeast(1f))
-            val leftover = available - totalNeed
+            // Guarantee a minimum angular width per child so no branch collapses
+            // to zero width even when the needs exceed the available space.
+            val minPerChild = max(12f, available / (node.children.size * 2f).coerceAtLeast(1f))
+            val effectiveNeeds = node.children.map { it.need.coerceAtLeast(minPerChild) }
+            val totalEffective = effectiveNeeds.sum().coerceAtLeast(0.001f)
+            val leftover = available - totalEffective
             var cursor = start
             node.children.forEachIndexed { index, child ->
-                val effectiveNeed = child.need.coerceAtLeast(minPerChild)
-                val span = if (leftover + effectiveNeed >= available) {
-                    // space is tight: distribute proportionally but respect min width
-                    available * (effectiveNeed / (node.children.sumOf { it.need.coerceAtLeast(minPerChild) }.toDouble().coerceAtLeast(0.001f)))
-                } else if (leftover >= 0f) {
-                    // room to spare: give each their need plus an equal share of leftovers
-                    effectiveNeed + leftover * (weights[index] / total)
+                val span = if (leftover >= 0f) {
+                    effectiveNeeds[index] + leftover * (weights[index] / total)
                 } else {
-                    // deficit: share the shortage proportionally
-                    available * (effectiveNeed / node.children.sumOf { it.need.coerceAtLeast(minPerChild) }.toDouble().coerceAtLeast(0.001f))
+                    available * (effectiveNeeds[index] / totalEffective)
                 }
                 assign(child, cursor, cursor + span)
                 cursor += span
@@ -259,15 +255,21 @@ object RadialTreeLayout {
                 val memberAngle = node.start + slot * (index + 0.5f)
                 val (px, py) = point(memberAngle, radius)
                 val memberW = min(TreeLayoutEngine.LEAF_WIDTH * scale, slot * radius * 0.88f).coerceAtLeast(6f)
+                val tilt = Math.toRadians((Math.toDegrees(memberAngle.toDouble()) + 90.0)).toFloat()
+                // Store the box centred on the leaf's visual centre (stem offset along the
+                // tilt) instead of a crude box above the stem, so hit-testing and
+                // overlap checks reflect where the leaf really is.
+                val leafCx = px + sin(tilt) * memberH * 0.46f
+                val leafCy = py - cos(tilt) * memberH * 0.46f
                 cards += PersonCard(
                     person = person,
-                    x = px - memberW * 0.5f,
-                    y = py - memberH,
+                    x = leafCx - memberW * 0.5f,
+                    y = leafCy - memberH * 0.5f,
                     width = memberW,
                     height = memberH,
                     isSpouse = isSpouse,
                     level = max(1, level),
-                    tiltAngle = Math.toRadians((Math.toDegrees(memberAngle.toDouble()) + 90.0)).toFloat(),
+                    tiltAngle = tilt,
                     role = role,
                     stemX = px,
                     stemY = py,

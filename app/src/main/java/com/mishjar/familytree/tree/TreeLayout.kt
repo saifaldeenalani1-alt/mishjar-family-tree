@@ -422,9 +422,11 @@ object TreeLayoutEngine {
 
     fun ringRadiusNorm(level: Int, maxLevel: Int): Float = when {
         level <= 0 -> 0f
-        maxLevel <= 1 -> 0.56f
-        maxLevel == 2 -> if (level == 1) 0.44f else 0.84f
-        else -> 0.32f + 0.62f * ((level - 1f) / (maxLevel - 1f))
+        // The first ring starts close to the trunk collar so the founder-to-first
+        // generation gap stays small, and deeper rings are evenly spaced outward.
+        maxLevel <= 1 -> 0.48f
+        maxLevel == 2 -> if (level == 1) 0.34f else 0.82f
+        else -> 0.22f + 0.78f * ((level - 1f) / (maxLevel - 1f))
     }
 
     fun ringPoint(
@@ -636,7 +638,7 @@ object TreeLayoutEngine {
             if (pass.cards.size > 1) {
                 repeat(12) {
                     if (!hasOverlap(pass!!.cards, padding = 2f)) return@repeat
-                    val nextScale = (leafScale * 0.90f).coerceAtLeast(0.36f)
+                    val nextScale = (leafScale * 0.90f).coerceAtLeast(0.44f)
                     if (nextScale == leafScale) return@repeat
                     leafScale = nextScale
                     pass = runPass(
@@ -2162,10 +2164,16 @@ object TreeLayoutEngine {
     private fun assignAngles(node: Measured) {
         if (node.children.isEmpty()) return
         val span = node.angleEnd - node.angleStart
-        val total = node.children.sumOf { it.weight.toDouble() }.toFloat().coerceAtLeast(0.001f)
+        val n = node.children.size
+        // Reserve an equal minimum slice for every child so small branches are not
+        // crushed next to huge ones, then share the rest by descendant weight.
+        val minShare = span * 0.34f / n
+        val weights = node.children.map { it.weight.coerceAtLeast(1f) }
+        val totalW = weights.sum().coerceAtLeast(0.001f)
+        val freeShare = (span - minShare * n).coerceAtLeast(0f)
         var cursor = node.angleStart
-        node.children.forEach { child ->
-            val childSpan = span * (child.weight / total)
+        node.children.forEachIndexed { i, child ->
+            val childSpan = minShare + freeShare * (weights[i] / totalW)
             child.angleStart = cursor
             child.angleEnd = cursor + childSpan
             child.angleCenter = cursor + childSpan / 2f
@@ -3107,15 +3115,15 @@ object TreeLayoutEngine {
         when {
             isTerminal -> {
                 role = LeafRole.TERMINAL_LEAF
-                baseH = 108f * leafScale
+                baseH = 118f * leafScale
             }
             node.level == 1 -> {
                 role = LeafRole.ORIGIN_MAJOR
-                baseH = 124f * leafScale
+                baseH = 136f * leafScale
             }
             else -> {
                 role = LeafRole.ORIGIN_BRANCH
-                baseH = (if (shortName.length >= 8) 122f else 118f) * leafScale
+                baseH = (if (shortName.length >= 8) 132f else 128f) * leafScale
             }
         }
 

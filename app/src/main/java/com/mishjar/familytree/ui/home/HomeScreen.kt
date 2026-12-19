@@ -121,8 +121,7 @@ fun HomeScreen(
     autoCheckUpdates: Boolean = true,
     onToggleAutoCheck: (Boolean) -> Unit = {},
     onCheckUpdates: () -> Unit = {},
-    onDownloadUpdate: () -> Unit = {},
-    onInstallUpdate: () -> Unit = {},
+    onOpenUpdatePage: () -> Unit = {},
     onDismissUpdate: () -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -346,8 +345,7 @@ fun HomeScreen(
                 onToggleAutoCheck(enabled)
             },
             onCheckNow = onCheckUpdates,
-            onDownload = onDownloadUpdate,
-            onInstall = onInstallUpdate,
+            onOpenUpdatePage = onOpenUpdatePage,
             onDismiss = { showSettings = false },
         )
     }
@@ -373,49 +371,12 @@ fun HomeScreen(
                                 color = InkMuted,
                             )
                         }
-                        if (updateState.downloading) {
-                            Spacer(Modifier.height(12.dp))
-                            Text(
-                                stringResource(R.string.update_downloading, updateState.downloadProgress),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = InkMuted,
-                            )
-                        } else if (updateState.downloadedApkPath != null) {
-                            Spacer(Modifier.height(12.dp))
-                            Text(
-                                stringResource(R.string.update_downloaded),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = DeepGreen,
-                            )
-                        }
-                        if (updateState.downloadError) {
-                            Spacer(Modifier.height(8.dp))
-                            Text(
-                                if (release.apkUrl.isNullOrBlank()) stringResource(R.string.update_no_apk)
-                                else stringResource(R.string.update_download_failed),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.error,
-                            )
-                        }
                     }
                 },
                 confirmButton = {
-                    TextButton(
-                        onClick = {
-                            when {
-                                updateState.downloading -> Unit
-                                updateState.downloadedApkPath != null -> onInstallUpdate()
-                                else -> onDownloadUpdate()
-                            }
-                        },
-                        enabled = !updateState.downloading,
-                    ) {
+                    TextButton(onClick = onOpenUpdatePage) {
                         Text(
-                            when {
-                                updateState.downloading -> stringResource(R.string.update_downloading, updateState.downloadProgress)
-                                updateState.downloadedApkPath != null -> stringResource(R.string.update_install)
-                                else -> stringResource(R.string.update_download)
-                            },
+                            stringResource(R.string.update_open_page),
                             color = DeepGreen,
                             fontWeight = FontWeight.Bold,
                         )

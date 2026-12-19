@@ -970,7 +970,7 @@ class TreePainter(
         textHaloPaint.color = if (lightText) 0xE0122A16.toInt() else 0xDCFFFCEE.toInt()
 
         val parts = shortName.split(" ").filter { it.isNotEmpty() }
-        val singleFitted = fitTextSize(shortName, textPaint, maxTextW, baseTextSize, 12.0f * card.leafScale)
+        val singleFitted = fitTextSize(shortName, textPaint, maxTextW, baseTextSize, 15.0f * card.leafScale)
 
         val tx = card.centerX
         val ty = card.centerY

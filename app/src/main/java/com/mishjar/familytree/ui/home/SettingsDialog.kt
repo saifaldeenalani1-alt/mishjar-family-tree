@@ -15,7 +15,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Download
-import androidx.compose.material.icons.outlined.InstallMobile
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Button
@@ -53,8 +52,7 @@ fun SettingsDialog(
     updateState: UpdateState,
     onToggleAutoCheck: (Boolean) -> Unit,
     onCheckNow: () -> Unit,
-    onDownload: () -> Unit,
-    onInstall: () -> Unit,
+    onOpenUpdatePage: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     Dialog(onDismissRequest = onDismiss) {
@@ -153,7 +151,7 @@ fun SettingsDialog(
                     }
                 }
 
-                UpdateStatus(state = updateState, onDownload = onDownload, onInstall = onInstall)
+                UpdateStatus(state = updateState, onOpenUpdatePage = onOpenUpdatePage)
 
                 if (updateState.lastCheckAt > 0L) {
                     Spacer(Modifier.height(8.dp))
@@ -193,7 +191,7 @@ fun SettingsDialog(
 }
 
 @Composable
-private fun UpdateStatus(state: UpdateState, onDownload: () -> Unit, onInstall: () -> Unit) {
+private fun UpdateStatus(state: UpdateState, onOpenUpdatePage: () -> Unit) {
     val release = state.release
     when {
         release != null -> {
@@ -224,54 +222,14 @@ private fun UpdateStatus(state: UpdateState, onDownload: () -> Unit, onInstall: 
                         )
                     }
                     Spacer(Modifier.height(10.dp))
-                    if (state.downloading) {
-                        Text(
-                            text = stringResource(R.string.update_downloading, state.downloadProgress),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = InkMuted,
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        LinearProgressIndicator(
-                            progress = { (state.downloadProgress / 100f).coerceIn(0f, 1f) },
-                            modifier = Modifier.fillMaxWidth(),
-                            color = DeepGreen,
-                            trackColor = GoldSoft,
-                        )
-                    } else if (state.downloadedApkPath != null) {
-                        Text(
-                            text = stringResource(R.string.update_downloaded),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = DeepGreen,
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        Button(
-                            onClick = onInstall,
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = DeepGreen),
-                        ) {
-                            Icon(Icons.Outlined.InstallMobile, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(stringResource(R.string.update_install), fontWeight = FontWeight.Bold)
-                        }
-                    } else {
-                        Button(
-                            onClick = onDownload,
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = DeepGreen),
-                        ) {
-                            Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(stringResource(R.string.update_download), fontWeight = FontWeight.Bold)
-                        }
-                    }
-                    if (state.downloadError) {
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            text = if (release.apkUrl.isNullOrBlank()) stringResource(R.string.update_no_apk)
-                            else stringResource(R.string.update_download_failed),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.error,
-                        )
+                    Button(
+                        onClick = onOpenUpdatePage,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = DeepGreen),
+                    ) {
+                        Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.update_open_page), fontWeight = FontWeight.Bold)
                     }
                 }
             }

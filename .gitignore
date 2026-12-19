@@ -10,3 +10,7 @@ dist/
 *.apk
 *.jks
 *.keystore
+build_log.txt
+test_output.txt
+run_gradle.bat
+run_tests.bat

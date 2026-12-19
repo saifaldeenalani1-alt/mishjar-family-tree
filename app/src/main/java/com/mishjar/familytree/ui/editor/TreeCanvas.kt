@@ -171,6 +171,9 @@ fun TreeCanvas(
     val painter = remember(fonts, artwork) { TreePainter(fonts, artwork) }
     val density = LocalDensity.current
     val paddingPx = with(density) { 18.dp.toPx() }
+    // Live drag offset in document space: the poster follows the finger during the
+    // gesture, and the move is committed once on release (one layout rebuild).
+    var liveDrag by remember { mutableStateOf(Offset.Zero) }
 
     // Record the whole poster once into a native display list. Panning/zooming then
     // replays one Picture instead of re-executing hundreds of text/bitmap draws per
@@ -229,6 +232,7 @@ fun TreeCanvas(
                     onDragStart = { position ->
                         activeKey = moveElementAt(viewport.toDocument(position), layout)
                         accumulated = Offset.Zero
+                        liveDrag = Offset.Zero
                     },
                     onDragEnd = {
                         val key = activeKey
@@ -237,18 +241,18 @@ fun TreeCanvas(
                         }
                         activeKey = null
                         accumulated = Offset.Zero
+                        liveDrag = Offset.Zero
                     },
                     onDragCancel = {
                         activeKey = null
                         accumulated = Offset.Zero
+                        liveDrag = Offset.Zero
                     },
                     onDrag = { change, dragAmount ->
                         if (activeKey == null) return@detectDragGestures
                         change.consume()
-                        // Use unscaled delta for smooth dragging regardless of zoom level.
-                        // A small divisor keeps motion feeling natural without needing
-                        // scale-compensation that produces jitter when zoomed in/out.
-                        accumulated += dragAmount * max(0.1f, 1f / max(viewport.scale, 0.1f))
+                        accumulated += dragAmount / viewport.scale
+                        liveDrag = accumulated
                     },
                 )
             },
@@ -281,7 +285,11 @@ fun TreeCanvas(
                 )
 
                 drawIntoCanvas { canvas ->
-                    canvas.nativeCanvas.drawPicture(picture)
+                    val native = canvas.nativeCanvas
+                    val save = native.save()
+                    native.translate(liveDrag.x, liveDrag.y)
+                    native.drawPicture(picture)
+                    native.restoreToCount(save)
                 }
 
                 if (moveMode) {
