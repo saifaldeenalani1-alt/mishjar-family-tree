@@ -45,6 +45,7 @@ class CanvasPreviewTest {
             sample.copy(style = TreeStyle.HERITAGE_GOLD) to "canvas-heritage",
             sample.copy(style = TreeStyle.GEOMETRIC_TREE) to "canvas-geometric",
             tenAncestorMultiBranchTree(TreeStyle.HERITAGE_GOLD) to "canvas-organic-10anc",
+            sample.copy(style = TreeStyle.RADIAL_RINGS) to "canvas-radial",
         )
 
         for ((tree, name) in cases) {

@@ -2,6 +2,7 @@ package com.mishjar.familytree.ui.editor
 
 import android.graphics.Picture
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Box
@@ -16,6 +17,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.nativeCanvas
@@ -159,6 +162,8 @@ fun TreeCanvas(
     onPersonClick: (Person) -> Unit,
     onBackgroundClick: () -> Unit,
     modifier: Modifier = Modifier,
+    moveMode: Boolean = false,
+    onElementMoved: (String, Float, Float) -> Unit = { _, _, _ -> },
 ) {
     val context = LocalContext.current
     val fonts = remember { TreeFonts.get(context) }
@@ -196,13 +201,15 @@ fun TreeCanvas(
         modifier = modifier
             .fillMaxSize()
             .onSizeChanged { viewport.onViewportChanged(it, layout, paddingPx) }
-            .pointerInput(layout) {
+            .pointerInput(layout, moveMode) {
+                if (moveMode) return@pointerInput
                 detectTransformGestures { centroid, pan, zoom, _ ->
                     viewport.panBy(pan)
                     if (zoom != 1f) viewport.zoomAround(centroid, zoom)
                 }
             }
-            .pointerInput(layout) {
+            .pointerInput(layout, moveMode) {
+                if (moveMode) return@pointerInput
                 detectTapGestures(
                     onTap = { position ->
                         val documentPoint = viewport.toDocument(position)
@@ -211,6 +218,34 @@ fun TreeCanvas(
                     },
                     onDoubleTap = { position ->
                         viewport.zoomAround(position, if (viewport.zoomPercent > 240) 0.35f else 1.85f)
+                    },
+                )
+            }
+            .pointerInput(layout, moveMode) {
+                if (!moveMode) return@pointerInput
+                var activeKey: String? = null
+                var accumulated = Offset.Zero
+                detectDragGestures(
+                    onDragStart = { position ->
+                        activeKey = moveElementAt(viewport.toDocument(position), layout)
+                        accumulated = Offset.Zero
+                    },
+                    onDragEnd = {
+                        val key = activeKey
+                        if (key != null && accumulated != Offset.Zero) {
+                            onElementMoved(key, accumulated.x, accumulated.y)
+                        }
+                        activeKey = null
+                        accumulated = Offset.Zero
+                    },
+                    onDragCancel = {
+                        activeKey = null
+                        accumulated = Offset.Zero
+                    },
+                    onDrag = { change, dragAmount ->
+                        if (activeKey == null) return@detectDragGestures
+                        change.consume()
+                        accumulated += dragAmount / viewport.scale
                     },
                 )
             },
@@ -245,7 +280,41 @@ fun TreeCanvas(
                 drawIntoCanvas { canvas ->
                     canvas.nativeCanvas.drawPicture(picture)
                 }
+
+                if (moveMode) {
+                    val pb = layout.posterBounds
+                    val ui = (pb.width / 1500f).coerceIn(1f, 1.85f)
+                    val dash = PathEffect.dashPathEffect(floatArrayOf(14f, 10f), 0f)
+                    val guide = Color(0xCC8B6422)
+                    val thin = Stroke(width = 2.5f / viewport.scale, pathEffect = dash)
+                    fun region(left: Float, top: Float, right: Float, bottom: Float) {
+                        drawRect(guide, topLeft = Offset(left, top), size = Size(right - left, bottom - top), style = thin)
+                    }
+                    region(pb.left + 40f * ui, pb.top + 40f * ui, pb.right - 40f * ui, pb.top + 212f * ui)
+                    region(pb.left + 40f * ui, pb.top + 170f * ui, pb.left + 300f * ui, pb.top + 490f * ui)
+                    region(pb.right - 300f * ui, pb.top + 170f * ui, pb.right - 40f * ui, pb.top + 490f * ui)
+                    region(pb.left + 40f * ui, pb.top + 460f * ui, pb.right - 40f * ui, pb.bottom - 300f * ui)
+                    region(pb.left + 40f * ui, pb.bottom - 400f * ui, pb.left + 480f * ui, pb.bottom - 200f * ui)
+                }
             }
         }
     }
+}
+
+/** Maps a poster-space point to the movable element under it. */
+private fun moveElementAt(point: Offset, layout: TreeLayout): String? {
+    val pb = layout.posterBounds
+    val ui = (pb.width / 1500f).coerceIn(1f, 1.85f)
+    val signatureBottom = pb.bottom - 245f * ui
+    if (point.x < pb.left + 480f * ui && point.y > signatureBottom - 150f * ui) return "signature"
+    val verseCy = pb.top + 326f * ui
+    if (kotlin.math.abs(point.y - verseCy) < 165f * ui &&
+        (kotlin.math.abs(point.x - (pb.left + 158f * ui)) < 125f * ui ||
+            kotlin.math.abs(point.x - (pb.right - 158f * ui)) < 125f * ui)
+    ) {
+        return "verses"
+    }
+    if (point.y < pb.top + 212f * ui) return "title"
+    if (point.y in (pb.top + 212f * ui)..(pb.bottom - 60f * ui)) return "tree"
+    return null
 }

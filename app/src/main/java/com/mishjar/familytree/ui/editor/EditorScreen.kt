@@ -58,6 +58,7 @@ import androidx.compose.material.icons.outlined.ZoomOut
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -109,6 +110,7 @@ import com.mishjar.familytree.data.TreeTransfer
 import com.mishjar.familytree.export.PngOptions
 import com.mishjar.familytree.export.PrintOptions
 import com.mishjar.familytree.export.TreeExporter
+import com.mishjar.familytree.data.PosterMove
 import com.mishjar.familytree.tree.TreeLayout
 import com.mishjar.familytree.tree.TreeLayoutEngine
 import com.mishjar.familytree.ui.components.GoldOrnamentDivider
@@ -158,8 +160,18 @@ fun EditorScreen(
         debouncedTreeRef.value = tree
     }
     val debouncedTree by debouncedTreeRef
-    val layout = remember(debouncedTree) { TreeLayoutEngine.build(debouncedTree) }
+    // Build the layout off the main thread so opening or editing a large tree never
+    // freezes the UI; a transitional screen is shown until the first layout is ready.
+    val layoutState = remember(tree.id) { mutableStateOf<TreeLayout?>(null) }
+    LaunchedEffect(debouncedTree) {
+        layoutState.value = withContext(Dispatchers.Default) { TreeLayoutEngine.build(debouncedTree) }
+    }
+    val layout = layoutState.value
     val viewport = remember { TreeViewportState() }
+    if (layout == null) {
+        EditorLoadingScreen(title = tree.title, onBack = onBack)
+        return
+    }
 
     var selectedPersonId by rememberSaveable { mutableStateOf<String?>(null) }
     var formRequest by remember { mutableStateOf<PersonFormRequest?>(null) }
@@ -176,6 +188,7 @@ fun EditorScreen(
     var showDeleteTree by remember { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
     var styleMenuOpen by remember { mutableStateOf(false) }
+    var moveMode by remember { mutableStateOf(false) }
     var hintVisible by rememberSaveable { mutableStateOf(true) }
     var focusPersonId by remember { mutableStateOf<String?>(null) }
     var isExporting by remember { mutableStateOf(false) }
@@ -536,6 +549,15 @@ fun EditorScreen(
                         selectedPersonId = person.id
                     },
                     onBackgroundClick = { selectedPersonId = null },
+                    moveMode = moveMode,
+                    onElementMoved = { key, dx, dy ->
+                        val existing = tree.posterMoves[key] ?: PosterMove()
+                        commitTreeChange(
+                            tree.copy(
+                                posterMoves = tree.posterMoves + (key to PosterMove(existing.dx + dx, existing.dy + dy)),
+                            ),
+                        )
+                    },
                 )
 
                 Column(
@@ -565,6 +587,7 @@ fun EditorScreen(
                                         TreeStyle.HERITAGE_GOLD, TreeStyle.CLASSIC_PARCHMENT -> stringResource(R.string.style_heritage_gold)
                                         TreeStyle.INVERTED_PYRAMID -> stringResource(R.string.style_inverted_pyramid)
                                         TreeStyle.GEOMETRIC_TREE -> stringResource(R.string.style_geometric_tree)
+                                        TreeStyle.RADIAL_RINGS -> stringResource(R.string.style_radial_rings)
                                     },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = DeepGreen,
@@ -581,6 +604,7 @@ fun EditorScreen(
                                 TreeStyle.HERITAGE_GOLD to stringResource(R.string.style_heritage_gold),
                                 TreeStyle.INVERTED_PYRAMID to stringResource(R.string.style_inverted_pyramid),
                                 TreeStyle.GEOMETRIC_TREE to stringResource(R.string.style_geometric_tree),
+                                TreeStyle.RADIAL_RINGS to stringResource(R.string.style_radial_rings),
                             ).forEach { (styleOption, label) ->
                                 val isSelected = tree.style == styleOption ||
                                     (styleOption == TreeStyle.HERITAGE_GOLD && tree.style == TreeStyle.CLASSIC_PARCHMENT)
@@ -600,6 +624,32 @@ fun EditorScreen(
                                     },
                                 )
                             }
+                        }
+                    }
+
+                    Surface(
+                        onClick = { moveMode = !moveMode },
+                        shape = RoundedCornerShape(20.dp),
+                        color = if (moveMode) DeepGreen else CardCream.copy(alpha = 0.94f),
+                        border = BorderStroke(1.dp, Gold.copy(alpha = 0.26f)),
+                        shadowElevation = 2.dp,
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                Icons.Outlined.Edit,
+                                contentDescription = null,
+                                tint = if (moveMode) androidx.compose.ui.graphics.Color.White else DeepGreen,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = stringResource(R.string.move_elements),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (moveMode) androidx.compose.ui.graphics.Color.White else DeepGreen,
+                            )
                         }
                     }
 
@@ -1351,6 +1401,33 @@ private fun RenameTreeDialog(
                     }
                 }
             }
+        }
+    }
+}
+
+/** Transitional screen shown while the first layout of a tree is being built. */
+@Composable
+private fun EditorLoadingScreen(title: String, onBack: () -> Unit) {
+    Box(modifier = Modifier.fillMaxSize().background(Cream), contentAlignment = Alignment.Center) {
+        IconButton(onClick = onBack, modifier = Modifier.align(Alignment.TopStart).statusBarsPadding().padding(8.dp)) {
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back), tint = DeepGreen)
+        }
+        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(32.dp)) {
+            CircularProgressIndicator(color = DeepGreen, strokeWidth = 3.dp, modifier = Modifier.size(44.dp))
+            Spacer(Modifier.height(20.dp))
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleLarge,
+                color = Ink,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = stringResource(R.string.loading_tree),
+                style = MaterialTheme.typography.bodyMedium,
+                color = InkMuted,
+            )
         }
     }
 }

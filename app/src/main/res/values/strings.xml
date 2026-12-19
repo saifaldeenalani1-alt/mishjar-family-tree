@@ -196,6 +196,8 @@
     <string name="save_png">حفظ الصورة</string>
     <string name="share_png">مشاركة الصورة</string>
     <string name="exporting">جارٍ تجهيز الملف…</string>
+    <string name="loading_tree">جارٍ تجهيز المشجرة…</string>
+    <string name="move_elements">تحريك العناصر</string>
     <string name="export_success_pdf">تم حفظ ملف PDF بنجاح</string>
     <string name="export_success_png">تم حفظ الصورة بنجاح</string>
     <string name="export_error">تعذر إنشاء الملف. حاول مرة أخرى.</string>
@@ -215,6 +217,7 @@
     <string name="style_classic_parchment">الرقّ العاجي الذهبي</string>
     <string name="style_inverted_pyramid">الهرم المقلوب المزخرف</string>
     <string name="style_geometric_tree">قالب الشجرة الهندسي</string>
+    <string name="style_radial_rings">دوائر الأجيال المتحدة</string>
     <string name="tree_style_label">نمط اللوحة</string>
     <string name="hide_females_action">إخفاء الإناث</string>
     <string name="show_females_action">إظهار الإناث</string>

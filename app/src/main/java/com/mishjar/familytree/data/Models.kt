@@ -12,7 +12,8 @@ enum class TreeStyle {
     MEADOW_SKY,
     CLASSIC_PARCHMENT,
     INVERTED_PYRAMID,
-    GEOMETRIC_TREE;
+    GEOMETRIC_TREE,
+    RADIAL_RINGS;
 
     val isGeometric: Boolean
         get() = this == INVERTED_PYRAMID || this == GEOMETRIC_TREE
@@ -47,6 +48,13 @@ data class SignatureStroke(
     val points: List<Float> = emptyList(),
 )
 
+/** User drag offset (in poster pixels) for one movable poster element. */
+@Serializable
+data class PosterMove(
+    val dx: Float = 0f,
+    val dy: Float = 0f,
+)
+
 @Serializable
 data class FamilyTree(
     val id: String = UUID.randomUUID().toString(),
@@ -61,6 +69,8 @@ data class FamilyTree(
     val persons: List<Person> = emptyList(),
     val style: TreeStyle = TreeStyle.MEADOW_SKY,
     val hideFemales: Boolean = false,
+    /** Dragged positions of the main poster elements: title, verses, tree, signature. */
+    val posterMoves: Map<String, PosterMove> = emptyMap(),
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
 ) {

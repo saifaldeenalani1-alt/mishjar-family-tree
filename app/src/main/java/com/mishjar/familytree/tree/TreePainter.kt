@@ -21,6 +21,7 @@ import android.text.TextPaint
 import androidx.core.content.res.ResourcesCompat
 import com.mishjar.familytree.R
 import com.mishjar.familytree.data.FamilyTree
+import com.mishjar.familytree.data.PosterMove
 import com.mishjar.familytree.data.TreeStyle
 import kotlin.math.abs
 import kotlin.math.hypot
@@ -192,7 +193,28 @@ class TreePainter(
             drawPosterHeader(canvas, layout, tree, style)
         }
 
+        val moves = tree?.posterMoves.orEmpty()
+        val treeMove = moves["tree"] ?: PosterMove()
+        val signatureMove = moves["signature"] ?: PosterMove()
+
+        if (style == TreeStyle.RADIAL_RINGS) {
+            canvas.save()
+            canvas.translate(treeMove.dx, treeMove.dy)
+            drawRadialPoster(canvas, layout, selectedPersonId, showShadows)
+            canvas.restore()
+            if (includePosterFrame && tree != null) {
+                drawInfoPanel(canvas, layout, tree, style)
+                canvas.save()
+                canvas.translate(signatureMove.dx, signatureMove.dy)
+                drawDesignerSignature(canvas, layout, tree, style)
+                canvas.restore()
+            }
+            return
+        }
+
         if (style.isGeometric) {
+            canvas.save()
+            canvas.translate(treeMove.dx, treeMove.dy)
             drawGeometricBackdrop(canvas, layout.geoBackdrop)
             drawGeometricConnectors(canvas, layout.geoPaths, layout.geoJoints)
             layout.cards.forEach { card ->
@@ -203,11 +225,18 @@ class TreePainter(
                     showShadow = showShadows,
                 )
             }
+            canvas.restore()
             if (includePosterFrame && tree != null) {
+                canvas.save()
+                canvas.translate(signatureMove.dx, signatureMove.dy)
                 drawDesignerSignature(canvas, layout, tree, style)
+                canvas.restore()
             }
             return
         }
+
+        canvas.save()
+        canvas.translate(treeMove.dx, treeMove.dy)
 
         // 3. Dynamic sculpted 3D oak trunk + spreading roots scaled to trunk ancestor count
         layout.trunkGeometry?.let { trunk ->
@@ -250,10 +279,15 @@ class TreePainter(
             }
         }
 
+        canvas.restore()
+
         // 7. Family overview block (right) & designer signature (left) inside lower frame
         if (includePosterFrame && tree != null) {
             drawInfoPanel(canvas, layout, tree, style)
+            canvas.save()
+            canvas.translate(signatureMove.dx, signatureMove.dy)
             drawDesignerSignature(canvas, layout, tree, style)
+            canvas.restore()
         }
     }
 
@@ -300,6 +334,7 @@ class TreePainter(
     ) {
         val cx = layout.posterBounds.centerX
         val ui = posterUi(layout)
+        val titleMove = tree?.posterMoves?.get("title") ?: PosterMove()
         val titleText = tree?.title?.takeIf { it.isNotBlank() } ?: "شجرة العائلة"
         val descText = tree?.description?.trim().orEmpty()
         val subtitleColor = if (style == TreeStyle.MEADOW_SKY) TreePalette.SUBTITLE else 0xFF553C26.toInt()
@@ -313,8 +348,8 @@ class TreePainter(
         textHaloPaint.textSize = titleSize
         textHaloPaint.color = 0xCCFFFFFF.toInt()
         textHaloPaint.strokeWidth = 6f * ui
-        canvas.drawText(titleText, cx, 124f * ui, textHaloPaint)
-        canvas.drawText(titleText, cx, 124f * ui, textPaint)
+        canvas.drawText(titleText, cx + titleMove.dx, 124f * ui + titleMove.dy, textHaloPaint)
+        canvas.drawText(titleText, cx + titleMove.dx, 124f * ui + titleMove.dy, textPaint)
 
         // Subtitle description
         if (descText.isNotEmpty()) {
@@ -326,8 +361,8 @@ class TreePainter(
             textHaloPaint.textSize = descSize
             textHaloPaint.color = 0xB8FFFFFF.toInt()
             textHaloPaint.strokeWidth = 3.5f * ui
-            canvas.drawText(descText, cx, 174f * ui, textHaloPaint)
-            canvas.drawText(descText, cx, 174f * ui, textPaint)
+            canvas.drawText(descText, cx + titleMove.dx, 174f * ui + titleMove.dy, textHaloPaint)
+            canvas.drawText(descText, cx + titleMove.dx, 174f * ui + titleMove.dy, textPaint)
         }
 
         if (style.isGeometric) {
@@ -341,7 +376,7 @@ class TreePainter(
             canvas.drawText(verse, cx, (if (descText.isNotEmpty()) 214f else 192f) * ui, textPaint)
             textPaint.alpha = 255
         } else {
-            drawVerseCartouches(canvas, layout, style, ui)
+            drawVerseCartouches(canvas, layout, style, ui, tree?.posterMoves?.get("verses") ?: PosterMove())
         }
     }
 
@@ -349,13 +384,19 @@ class TreePainter(
      * Two ornate pointed-arch cartouches flanking the title, as in classical printed
      * family-tree posters: a Quranic verse on the right and a hadith on the left.
      */
-    private fun drawVerseCartouches(canvas: Canvas, layout: TreeLayout, style: TreeStyle, ui: Float) {
+    private fun drawVerseCartouches(
+        canvas: Canvas,
+        layout: TreeLayout,
+        style: TreeStyle,
+        ui: Float,
+        move: PosterMove = PosterMove(),
+    ) {
         val pb = layout.posterBounds
         val w = 184f * ui
         val h = 252f * ui
-        val cy = pb.top + 326f * ui
-        val leftCx = pb.left + 158f * ui
-        val rightCx = pb.right - 158f * ui
+        val cy = pb.top + 326f * ui + move.dy
+        val leftCx = pb.left + 158f * ui + move.dx
+        val rightCx = pb.right - 158f * ui + move.dx
 
         fun cartoucheRect(cx: Float) =
             RectF(cx - w * 0.5f - 10f * ui, cy - h * 0.5f - 12f * ui, cx + w * 0.5f + 10f * ui, cy + h * 0.5f + 12f * ui)
@@ -1462,6 +1503,164 @@ class TreePainter(
         strokePaint.strokeWidth = 1.4f * rk.coerceAtMost(3f)
         canvas.drawLine(cx - radius * 0.28f, cy + radius * 0.40f, cx + radius * 0.28f, cy + radius * 0.40f, strokePaint)
         strokePaint.alpha = 255
+    }
+
+    /** Concentric-rings poster: medallion centre, generation rings, radial boughs and leaves. */
+    private fun drawRadialPoster(
+        canvas: Canvas,
+        layout: TreeLayout,
+        selectedPersonId: String?,
+        showShadows: Boolean,
+    ) {
+        val cx = layout.crownX
+        val cy = layout.crownY
+        val rings = layout.radialRings
+        val outer = rings.lastOrNull() ?: 620f
+
+        // Warm canopy wash behind the rings.
+        fillPaint.shader = RadialGradient(
+            cx, cy, outer + 90f,
+            intArrayOf(0x33F6EDD8, 0x14F6EDD8, 0x00F6EDD8),
+            floatArrayOf(0f, 0.7f, 1f),
+            Shader.TileMode.CLAMP,
+        )
+        canvas.drawCircle(cx, cy, outer + 90f, fillPaint)
+        fillPaint.shader = null
+
+        // Donut bands: one coloured segment per person, generation by generation.
+        val band = layout.radialBandWidth.coerceAtLeast(18f)
+        val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+        val segPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        val segStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 2.4f
+            color = 0xFF8B6422.toInt()
+        }
+        val outerRect = RectF()
+        val innerRect = RectF()
+
+        rings.forEachIndexed { index, radius ->
+            ringPaint.color = if (index % 2 == 0) 0x2AC79A3E else 0x1E8B6422
+            ringPaint.strokeWidth = 1.1f
+            ringPaint.pathEffect = android.graphics.DashPathEffect(floatArrayOf(7f, 7f), 0f)
+            canvas.drawCircle(cx, cy, radius, ringPaint)
+        }
+        ringPaint.pathEffect = null
+
+        layout.radialSegments.forEach { segment ->
+            val radius = rings.getOrNull(segment.level - 1) ?: return@forEach
+            val startDeg = Math.toDegrees(segment.startAngle.toDouble()).toFloat()
+            val sweep = Math.toDegrees((segment.endAngle - segment.startAngle).toDouble()).toFloat()
+            if (sweep <= 0.05f) return@forEach
+            val outerR: Float
+            val innerR: Float
+            if (segment.isSpouse) {
+                outerR = radius - band * 0.5f + band * 0.26f
+                innerR = outerR - band * 0.22f
+            } else {
+                outerR = radius + band * 0.5f
+                innerR = radius - band * 0.5f
+            }
+            if (innerR <= 4f) return@forEach
+            val path = Path()
+            outerRect.set(cx - outerR, cy - outerR, cx + outerR, cy + outerR)
+            innerRect.set(cx - innerR, cy - innerR, cx + innerR, cy + innerR)
+            path.arcTo(outerRect, startDeg, sweep, true)
+            path.arcTo(innerRect, startDeg + sweep, -sweep, false)
+            path.close()
+
+            val base = if (segment.color != 0) segment.color else LevelPalette.colorFor(segment.level)
+            segPaint.color = base
+            segPaint.alpha = if (segment.isSpouse) 150 else 232
+            canvas.drawPath(path, segPaint)
+            if (segment.personId == selectedPersonId) canvas.drawPath(path, segStroke)
+
+            // Name inside the segment when the arc is wide enough.
+            if (!segment.isSpouse && sweep * radius > 32f && band > 15f) {
+                val midRad = Math.toRadians(startDeg.toDouble() + sweep * 0.5)
+                val tx = cx + kotlin.math.cos(midRad).toFloat() * radius
+                val ty = cy + kotlin.math.sin(midRad).toFloat() * radius
+                val card = layout.cardFor(segment.personId) ?: return@forEach
+                val label = shortArabicLeafName(card.person.name)
+                textPaint.typeface = fonts.nameRegular
+                textPaint.textSize = min(band * 0.42f, 20f).coerceAtLeast(8f)
+                textPaint.color = if (LevelPalette.luminance(base) < 0.58f) 0xFFFFFBF2.toInt() else 0xFF1E1308.toInt()
+                textPaint.textAlign = Paint.Align.CENTER
+                canvas.save()
+                canvas.clipPath(path)
+                canvas.drawText(label, tx, ty + textPaint.textSize * 0.34f, textPaint)
+                canvas.restore()
+                textPaint.textAlign = Paint.Align.LEFT
+            }
+        }
+
+        // Thin leader lines from each parent band to its child band.
+        val leaderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 1.15f
+            color = 0x998B6422.toInt()
+            strokeCap = Paint.Cap.ROUND
+        }
+        val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFB08A44.toInt() }
+        val arcBounds = RectF()
+        layout.links.forEach { link ->
+            val startRadius = if (link.startLevel == 0) 92f else (rings.getOrNull(link.startLevel - 1) ?: return@forEach) + band * 0.5f
+            val endRadius = (rings.getOrNull(link.targetLevel - 1) ?: return@forEach) - band * 0.5f
+            if (endRadius <= startRadius + 2f) return@forEach
+            val a1 = Math.toDegrees(link.startAngle.toDouble()).toFloat()
+            var sweep = Math.toDegrees((link.endAngle - link.startAngle).toDouble()).toFloat()
+            sweep = ((sweep + 540f) % 360f) - 180f
+            val arcRadius = (startRadius + endRadius) * 0.5f
+            val path = Path()
+            val sx = cx + kotlin.math.cos(Math.toRadians(a1.toDouble())).toFloat() * startRadius
+            val sy = cy + kotlin.math.sin(Math.toRadians(a1.toDouble())).toFloat() * startRadius
+            val ox = cx + kotlin.math.cos(Math.toRadians(a1.toDouble())).toFloat() * arcRadius
+            val oy = cy + kotlin.math.sin(Math.toRadians(a1.toDouble())).toFloat() * arcRadius
+            val ex = cx + kotlin.math.cos(Math.toRadians(a1.toDouble() + sweep)).toFloat() * endRadius
+            val ey = cy + kotlin.math.sin(Math.toRadians(a1.toDouble() + sweep)).toFloat() * endRadius
+            path.moveTo(sx, sy)
+            path.lineTo(ox, oy)
+            arcBounds.set(cx - arcRadius, cy - arcRadius, cx + arcRadius, cy + arcRadius)
+            path.arcTo(arcBounds, a1, sweep, false)
+            path.lineTo(ex, ey)
+            canvas.drawPath(path, leaderPaint)
+            canvas.drawCircle(ex, ey, 2.4f, dotPaint)
+        }
+
+        // Centre medallion holding the eldest ancestor.
+        val founder = layout.cards.firstOrNull { it.role == LeafRole.TRUNK_FOUNDER } ?: return
+        val radius = 92f
+        val selected = founder.person.id == selectedPersonId
+        fillPaint.color = 0xFFFBF4E4.toInt()
+        fillPaint.style = Paint.Style.FILL
+        canvas.drawCircle(cx, cy, radius + 7f, fillPaint)
+        fillPaint.color = 0xFFC79A3E.toInt()
+        canvas.drawCircle(cx, cy, radius, fillPaint)
+        fillPaint.color = 0xFFF8EED7.toInt()
+        canvas.drawCircle(cx, cy, radius - 6f, fillPaint)
+        ringPaint.color = 0xFF8B6422.toInt()
+        ringPaint.strokeWidth = if (selected) 3.2f else 1.6f
+        canvas.drawCircle(cx, cy, radius - 2f, ringPaint)
+        ringPaint.strokeWidth = 0.9f
+        ringPaint.color = 0xAA8B6422.toInt()
+        ringPaint.pathEffect = android.graphics.DashPathEffect(floatArrayOf(1.5f, 4f), 0f)
+        canvas.drawCircle(cx, cy, radius - 13f, ringPaint)
+        ringPaint.pathEffect = null
+        // Floral petals around the medallion.
+        for (i in 0 until 16) {
+            val angle = Math.toRadians(i * 22.5)
+            val px = cx + kotlin.math.cos(angle).toFloat() * (radius + 2f)
+            val py = cy + kotlin.math.sin(angle).toFloat() * (radius + 2f)
+            fillPaint.color = if (i % 2 == 0) 0xFFC79A3E.toInt() else 0xFF8FA57E.toInt()
+            canvas.drawCircle(px, py, 3.2f, fillPaint)
+        }
+        textPaint.typeface = fonts.name
+        textPaint.color = 0xFF2A1808.toInt()
+        val nameSize = fitTextSize(founder.person.name, textPaint, maxWidth = radius * 1.5f, start = 30f, minSize = 13f)
+        textPaint.textSize = nameSize
+        textPaint.textAlign = Paint.Align.CENTER
+        canvas.drawText(founder.person.name, cx, cy + nameSize * 0.34f, textPaint)
+        textPaint.textAlign = Paint.Align.LEFT
     }
 
     /** Family overview text block in the lower-right area inside the frame. */
