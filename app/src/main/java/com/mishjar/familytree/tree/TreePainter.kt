@@ -212,7 +212,6 @@ class TreePainter(
         // 3. Dynamic sculpted 3D oak trunk + spreading roots scaled to trunk ancestor count
         layout.trunkGeometry?.let { trunk ->
             drawDynamicTrunk(canvas, trunk, style, showShadows = showShadows)
-            drawGrassBase(canvas, layout)
         }
 
         // 4. Lineage limbs & spouse stems (zero unused branches, zero empty leaves)
@@ -649,43 +648,6 @@ class TreePainter(
         strokePaint.strokeWidth = 1.0f * fs
         dstRect.set(left + band + 4f * fs, top + band + 4f * fs, right - band - 4f * fs, bottom - band - 4f * fs)
         canvas.drawRect(dstRect, strokePaint)
-    }
-
-    /** Stylised grass mound at the foot of the trunk, like printed family-tree posters. */
-    private fun drawGrassBase(canvas: Canvas, layout: TreeLayout) {
-        val trunk = layout.trunkGeometry ?: return
-        val cx = trunk.centerX
-        val gs = (trunk.bottomWidth / 186f).coerceIn(1f, 3.2f)
-        val baseY = trunk.rootBaseY - 4f * gs
-        val rx = (trunk.bottomWidth * 1.5f).coerceIn(220f, 1500f)
-
-        fillPaint.shader = RadialGradient(
-            cx, baseY + 14f * gs, rx,
-            intArrayOf(0xFFA6D06C.toInt(), 0xFF74B04C.toInt(), 0xFF4C8A34.toInt()),
-            floatArrayOf(0f, 0.55f, 1f),
-            Shader.TileMode.CLAMP,
-        )
-        dstRect.set(cx - rx, baseY - 14f * gs, cx + rx, baseY + 32f * gs)
-        canvas.drawOval(dstRect, fillPaint)
-        fillPaint.shader = null
-
-        val colors = intArrayOf(0xFF2F6B2A.toInt(), 0xFF3E8433.toInt(), 0xFF55993B.toInt(), 0xFF74B04C.toInt(), 0xFF8FC05C.toInt())
-        val rnd = java.util.Random(0xA11CE + trunk.bottomWidth.toLong())
-        val blades = (260 * gs).toInt()
-        for (i in 0 until blades) {
-            val u = rnd.nextFloat() * 2f - 1f
-            val bx = cx + u * rx * 0.94f
-            val h = (18f + rnd.nextFloat() * 34f) * gs * (1f - 0.35f * abs(u))
-            val bend = (rnd.nextFloat() - 0.5f) * h * 0.55f
-            fillPaint.color = colors[rnd.nextInt(colors.size)]
-            fillPaint.alpha = 255
-            polyPath.reset()
-            polyPath.moveTo(bx - 2.4f * gs, baseY + 8f * gs)
-            polyPath.quadTo(bx + bend * 0.3f, baseY - h * 0.5f, bx + bend, baseY - h)
-            polyPath.quadTo(bx + bend * 0.5f + 1.8f * gs, baseY - h * 0.45f, bx + 2.4f * gs, baseY + 8f * gs)
-            polyPath.close()
-            canvas.drawPath(polyPath, fillPaint)
-        }
     }
 
     private fun drawOakLimb(canvas: Canvas, limb: OakLimb, showShadows: Boolean) {

@@ -11,6 +11,7 @@ import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.sin
 
 data class Bounds(val left: Float, val top: Float, val right: Float, val bottom: Float) {
@@ -334,6 +335,8 @@ object TreeLayoutEngine {
         var incomingWidth: Float = 8f
         var radialOffset: Float = 0f
         var straighten: Float = 0f
+        /** When true the subtree is laid out as a mirror image (child order reversed at every level). */
+        var mirrored: Boolean = false
 
         // Wing positioning (used when multiple trunk ancestors branch out laterally)
         var wingSide: Int = 0 // -1 left, +1 right, 0 crown
@@ -809,6 +812,11 @@ object TreeLayoutEngine {
                     n.children.forEach { placeAllModeA(it) }
                 }
                 assignAngles(rootNode)
+                // Mirror a subtree that leans away from the trunk so its mass pulls inward.
+                rootChildren.forEach { child ->
+                    if (child.angleCenter * estimatedMassOffset(child) > 0f) child.mirrored = true
+                }
+                if (rootChildren.any { it.mirrored }) assignAngles(rootNode)
                 placeAllModeA(rootNode)
                 alignCrownLeafTilts(listOf(rootNode), trunkGeometry, leafScale)
                 if (allowStagger) {
@@ -998,14 +1006,20 @@ object TreeLayoutEngine {
                 topCrownItems.size == 2 -> 0.72f
                 else -> 1.02f
             }
-            val totalW = topCrownItems.sumOf { it.subtree.weight.toDouble() }.toFloat().coerceAtLeast(0.01f)
+            val topWeights = topCrownItems.map { sectorWeight(it.subtree.weight) }
+            val totalW = topWeights.sum().coerceAtLeast(0.01f)
             var cursor = -maxAng
-            topCrownItems.forEach { item ->
-                val span = (maxAng * 2f) * (item.subtree.weight / totalW)
+            topCrownItems.forEachIndexed { index, item ->
+                val span = (maxAng * 2f) * (topWeights[index] / totalW)
                 item.subtree.angleStart = cursor
                 item.subtree.angleEnd = cursor + span
                 item.subtree.angleCenter = cursor + span * 0.5f
                 cursor += span
+            }
+            topCrownItems.forEach { item ->
+                if (item.subtree.angleCenter * estimatedMassOffset(item.subtree) > 0f) item.subtree.mirrored = true
+            }
+            topCrownItems.forEach { item ->
                 assignAngles(item.subtree)
                 placeUpperCrownSubtree(
                     item = item,
@@ -2138,20 +2152,51 @@ object TreeLayoutEngine {
         return results
     }
 
-    private fun assignAngles(node: Measured) {
+    /**
+     * Sector mass uses a compressed weight so one heavy branch grows moderately wider
+     * instead of swallowing the whole fan and leaving its siblings as a thin sliver.
+     */
+    private fun sectorWeight(weight: Float): Float = weight.coerceAtLeast(0.01f).pow(0.6f)
+
+    /**
+     * Estimated mass offset of a subtree inside its own sector, relative to the sector
+     * half-width: negative = leans to smaller angles, positive = leans to larger angles.
+     * Computed from weights only, without placing anything.
+     */
+    private fun estimatedMassOffset(node: Measured): Float {
+        if (node.children.isEmpty()) return 0f
+        val weights = node.children.map { sectorWeight(it.weight) }
+        val total = weights.sum().coerceAtLeast(0.001f)
+        var cursor = 0f
+        var centroid = 0f
+        node.children.forEachIndexed { index, child ->
+            val span = weights[index] / total
+            val childCenter = cursor + span / 2f
+            val childOffset = estimatedMassOffset(child) * span * 0.5f
+            centroid += (childCenter + childOffset) * span
+            cursor += span
+        }
+        return ((centroid - 0.5f) * 2f).coerceIn(-1f, 1f)
+    }
+
+    private fun assignAngles(node: Measured, inheritedMirror: Boolean = false) {
         if (node.children.isEmpty()) return
         val span = node.angleEnd - node.angleStart
-        val total = node.children.sumOf { it.weight.toDouble() }.toFloat().coerceAtLeast(0.001f)
+        // A mirrored subtree is mirrored at every level (a true mirror image).
+        val mirrored = inheritedMirror || node.mirrored
+        val ordered = if (mirrored) node.children.asReversed() else node.children
+        val weights = ordered.map { sectorWeight(it.weight) }
+        val total = weights.sum().coerceAtLeast(0.001f)
         var cursor = node.angleStart
-        node.children.forEach { child ->
-            val childSpan = span * (child.weight / total)
+        ordered.forEachIndexed { index, child ->
+            val childSpan = span * (weights[index] / total)
             child.angleStart = cursor
             child.angleEnd = cursor + childSpan
             child.angleCenter = cursor + childSpan / 2f
             child.radialOffset = 0f
             child.straighten = 0f
             cursor += childSpan
-            assignAngles(child)
+            assignAngles(child, mirrored)
         }
     }
 
@@ -2212,18 +2257,17 @@ object TreeLayoutEngine {
 
             if (hasRowCollision) {
                 val cappedIn = min(inBudget, 0.055f)
-                if (maxCrowd <= 1.65f) {
-                    row.forEachIndexed { idx, node ->
-                        // Keep branching origin nodes strictly on/above the ring so trunk limbs never cross them
-                        node.radialOffset = if (node.children.isNotEmpty()) {
+                val n = row.size
+                fun rawOffset(idx: Int): Float {
+                    val node = row[idx]
+                    return if (maxCrowd <= 1.65f) {
+                        if (node.children.isNotEmpty()) {
                             if (idx % 2 == 0) 0f else min(outBudget, 0.075f)
                         } else {
                             if (idx % 2 == 0) -cappedIn else min(outBudget, 0.115f)
                         }
-                    }
-                } else {
-                    row.forEachIndexed { idx, node ->
-                        node.radialOffset = if (node.children.isNotEmpty()) {
+                    } else {
+                        if (node.children.isNotEmpty()) {
                             when (idx % 3) {
                                 0 -> -min(inBudget, 0.048f)
                                 1 -> min(outBudget, 0.135f)
@@ -2238,6 +2282,40 @@ object TreeLayoutEngine {
                         }
                     }
                 }
+                // Mirror the stagger around the row centre so the fan keeps a
+                // symmetric rhythm instead of jittering to one side. Branching
+                // origin nodes are kept strictly on/above the ring.
+                val sym = FloatArray(n)
+                for (i in 0 until n / 2) {
+                    val j = n - 1 - i
+                    val ri = rawOffset(i)
+                    val rj = rawOffset(j)
+                    val shared = if (row[i].children.isNotEmpty() || row[j].children.isNotEmpty()) {
+                        max(0f, max(ri, rj))
+                    } else {
+                        (ri + rj) * 0.5f
+                    }
+                    sym[i] = shared
+                    sym[j] = shared
+                }
+                if (n % 2 == 1) {
+                    val mid = n / 2
+                    sym[mid] = if (row[mid].children.isNotEmpty()) max(0f, rawOffset(mid)) else rawOffset(mid) * 0.5f
+                } else {
+                    val a = n / 2 - 1
+                    val b = n / 2
+                    if (sym[a] == sym[b]) {
+                        val sep = max(0.02f, min(outBudget, 0.09f))
+                        if (row[a].children.isNotEmpty() || row[b].children.isNotEmpty()) {
+                            sym[a] = 0f
+                            sym[b] = sep
+                        } else {
+                            sym[a] = -min(cappedIn, sep)
+                            sym[b] = sep
+                        }
+                    }
+                }
+                row.forEachIndexed { idx, node -> node.radialOffset = sym[idx] }
             }
         }
         enforceMonotonicParentOrder(root, maxLevel)
