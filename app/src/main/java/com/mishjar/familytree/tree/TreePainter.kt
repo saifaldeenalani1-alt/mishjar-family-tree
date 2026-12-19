@@ -289,6 +289,10 @@ class TreePainter(
         }
     }
 
+    /** Shared decorative scale so large stress posters keep their printed proportions. */
+    private fun posterUi(layout: TreeLayout): Float =
+        (layout.posterBounds.width / 1500f).coerceIn(1f, 1.85f)
+
     private fun drawPosterHeader(
         canvas: Canvas,
         layout: TreeLayout,
@@ -296,6 +300,7 @@ class TreePainter(
         style: TreeStyle,
     ) {
         val cx = layout.posterBounds.centerX
+        val ui = posterUi(layout)
         val titleText = tree?.title?.takeIf { it.isNotBlank() } ?: "شجرة العائلة"
         val descText = tree?.description?.trim().orEmpty()
         val subtitleColor = if (style == TreeStyle.MEADOW_SKY) TreePalette.SUBTITLE else 0xFF553C26.toInt()
@@ -303,27 +308,27 @@ class TreePainter(
         // Title calligraphy with crisp soft light halo
         textPaint.typeface = fonts.name
         textPaint.color = TreePalette.INK
-        val titleSize = fitTextSize(titleText, textPaint, maxWidth = 800f, start = 72f, minSize = 40f)
+        val titleSize = fitTextSize(titleText, textPaint, maxWidth = 800f * ui, start = 72f * ui, minSize = 40f * ui)
         textPaint.textSize = titleSize
         textHaloPaint.typeface = fonts.name
         textHaloPaint.textSize = titleSize
         textHaloPaint.color = 0xCCFFFFFF.toInt()
-        textHaloPaint.strokeWidth = 6f
-        canvas.drawText(titleText, cx, 124f, textHaloPaint)
-        canvas.drawText(titleText, cx, 124f, textPaint)
+        textHaloPaint.strokeWidth = 6f * ui
+        canvas.drawText(titleText, cx, 124f * ui, textHaloPaint)
+        canvas.drawText(titleText, cx, 124f * ui, textPaint)
 
         // Subtitle description
         if (descText.isNotEmpty()) {
             textPaint.typeface = fonts.bodyBold
             textPaint.color = subtitleColor
-            val descSize = fitTextSize(descText, textPaint, maxWidth = 800f, start = 24f, minSize = 16f)
+            val descSize = fitTextSize(descText, textPaint, maxWidth = 800f * ui, start = 24f * ui, minSize = 16f * ui)
             textPaint.textSize = descSize
             textHaloPaint.typeface = fonts.bodyBold
             textHaloPaint.textSize = descSize
             textHaloPaint.color = 0xB8FFFFFF.toInt()
-            textHaloPaint.strokeWidth = 3.5f
-            canvas.drawText(descText, cx, 174f, textHaloPaint)
-            canvas.drawText(descText, cx, 174f, textPaint)
+            textHaloPaint.strokeWidth = 3.5f * ui
+            canvas.drawText(descText, cx, 174f * ui, textHaloPaint)
+            canvas.drawText(descText, cx, 174f * ui, textPaint)
         }
 
         if (style.isGeometric) {
@@ -332,12 +337,12 @@ class TreePainter(
             textPaint.typeface = fonts.nameRegular
             textPaint.color = TreePalette.VERSE
             textPaint.alpha = 235
-            val verseSize = fitTextSize(verse, textPaint, maxWidth = 1080f, start = 27f, minSize = 18f)
+            val verseSize = fitTextSize(verse, textPaint, maxWidth = 1080f * ui, start = 27f * ui, minSize = 18f * ui)
             textPaint.textSize = verseSize
-            canvas.drawText(verse, cx, if (descText.isNotEmpty()) 214f else 192f, textPaint)
+            canvas.drawText(verse, cx, (if (descText.isNotEmpty()) 214f else 192f) * ui, textPaint)
             textPaint.alpha = 255
         } else {
-            drawVerseCartouches(canvas, layout, style)
+            drawVerseCartouches(canvas, layout, style, ui)
         }
     }
 
@@ -345,15 +350,16 @@ class TreePainter(
      * Two ornate pointed-arch cartouches flanking the title, as in classical printed
      * family-tree posters: a Quranic verse on the right and a hadith on the left.
      */
-    private fun drawVerseCartouches(canvas: Canvas, layout: TreeLayout, style: TreeStyle) {
+    private fun drawVerseCartouches(canvas: Canvas, layout: TreeLayout, style: TreeStyle, ui: Float) {
         val pb = layout.posterBounds
-        val w = 184f
-        val h = 252f
-        val cy = pb.top + 326f
-        val leftCx = pb.left + 158f
-        val rightCx = pb.right - 158f
+        val w = 184f * ui
+        val h = 252f * ui
+        val cy = pb.top + 326f * ui
+        val leftCx = pb.left + 158f * ui
+        val rightCx = pb.right - 158f * ui
 
-        fun cartoucheRect(cx: Float) = RectF(cx - w * 0.5f - 10f, cy - h * 0.5f - 12f, cx + w * 0.5f + 10f, cy + h * 0.5f + 12f)
+        fun cartoucheRect(cx: Float) =
+            RectF(cx - w * 0.5f - 10f * ui, cy - h * 0.5f - 12f * ui, cx + w * 0.5f + 10f * ui, cy + h * 0.5f + 12f * ui)
 
         fun isClear(cx: Float): Boolean {
             val r = cartoucheRect(cx)
@@ -371,7 +377,7 @@ class TreePainter(
 
             // Soft drop shadow
             canvas.save()
-            canvas.translate(2.5f, 3.5f)
+            canvas.translate(2.5f * ui, 3.5f * ui)
             fillPaint.shader = null
             fillPaint.color = 0x301A0F05
             canvas.drawPath(cartouchePath, fillPaint)
@@ -391,46 +397,46 @@ class TreePainter(
             // Gold double border
             strokePaint.color = 0xFF835A1C.toInt()
             strokePaint.alpha = 255
-            strokePaint.strokeWidth = 2.4f
+            strokePaint.strokeWidth = 2.4f * ui
             canvas.drawPath(cartouchePath, strokePaint)
-            buildArchCartouche(cartouchePath, cx, cy, w - 11f, h - 14f)
+            buildArchCartouche(cartouchePath, cx, cy, w - 11f * ui, h - 14f * ui)
             strokePaint.color = 0xFFC79A3E.toInt()
             strokePaint.alpha = 215
-            strokePaint.strokeWidth = 0.9f
+            strokePaint.strokeWidth = 0.9f * ui
             canvas.drawPath(cartouchePath, strokePaint)
             strokePaint.alpha = 255
 
             // Finial diamonds above and below the cartouche
-            drawDiamondJoint(canvas, cx, cy - h * 0.5f - 1f, 4.6f)
-            drawDiamondJoint(canvas, cx, cy + h * 0.5f + 1f, 4.6f)
+            drawDiamondJoint(canvas, cx, cy - h * 0.5f - 1f * ui, 4.6f * ui)
+            drawDiamondJoint(canvas, cx, cy + h * 0.5f + 1f * ui, 4.6f * ui)
 
             // Heading
             textPaint.typeface = fonts.bodyBold
             textPaint.color = headingColor
-            val headSize = fitTextSize(heading, textPaint, w * 0.74f, 18f, 12f)
+            val headSize = fitTextSize(heading, textPaint, w * 0.74f, 18f * ui, 12f * ui)
             textPaint.textSize = headSize
             val headY = cy - h * 0.285f
             canvas.drawText(heading, cx, headY, textPaint)
 
             // Tiny gold rule with centre diamond under the heading
-            val ruleY = headY + 13f
+            val ruleY = headY + 13f * ui
             strokePaint.color = 0xFFB0822E.toInt()
             strokePaint.alpha = 190
-            strokePaint.strokeWidth = 1.0f
-            canvas.drawLine(cx - 46f, ruleY, cx - 8f, ruleY, strokePaint)
-            canvas.drawLine(cx + 8f, ruleY, cx + 46f, ruleY, strokePaint)
+            strokePaint.strokeWidth = 1.0f * ui
+            canvas.drawLine(cx - 46f * ui, ruleY, cx - 8f * ui, ruleY, strokePaint)
+            canvas.drawLine(cx + 8f * ui, ruleY, cx + 46f * ui, ruleY, strokePaint)
             strokePaint.alpha = 255
-            drawDiamondJoint(canvas, cx, ruleY, 2.6f)
+            drawDiamondJoint(canvas, cx, ruleY, 2.6f * ui)
 
             // Body lines
             textPaint.typeface = fonts.nameRegular
             textPaint.color = ink
-            val bodySize = 20f
+            val bodySize = 20f * ui
             val maxW = w * 0.76f
-            val lineGap = 25f
-            var y = ruleY + 24f
+            val lineGap = 25f * ui
+            var y = ruleY + 24f * ui
             lines.forEach { line ->
-                val fitted = fitTextSize(line, textPaint, maxW, bodySize, 12f)
+                val fitted = fitTextSize(line, textPaint, maxW, bodySize, 12f * ui)
                 textPaint.textSize = fitted
                 textPaint.color = ink
                 canvas.drawText(line, cx, y, textPaint)
@@ -488,8 +494,9 @@ class TreePainter(
      */
     private fun drawOrnateFrame(canvas: Canvas, layout: TreeLayout, style: TreeStyle) {
         val pb = layout.posterBounds
-        val inset = 20f
-        val band = 44f
+        val fs = (pb.width / 1500f).coerceIn(1f, 2.2f)
+        val inset = 20f * fs
+        val band = 44f * fs
         val left = pb.left + inset
         val top = pb.top + inset
         val right = pb.right - inset
@@ -515,50 +522,55 @@ class TreePainter(
         canvas.drawRect(dstRect, fillPaint)
         fillPaint.alpha = 255
 
-        val tile = 44f
+        val tile = 44f * fs
 
         fun drawDiamondTile(cx: Float, cy: Float) {
             polyPath.reset()
-            polyPath.moveTo(cx, cy - 13f)
-            polyPath.lineTo(cx + 13f, cy)
-            polyPath.lineTo(cx, cy + 13f)
-            polyPath.lineTo(cx - 13f, cy)
+            polyPath.moveTo(cx, cy - 13f * fs)
+            polyPath.lineTo(cx + 13f * fs, cy)
+            polyPath.lineTo(cx, cy + 13f * fs)
+            polyPath.lineTo(cx - 13f * fs, cy)
             polyPath.close()
             fillPaint.color = leafFill
             canvas.drawPath(polyPath, fillPaint)
             strokePaint.color = teal
-            strokePaint.strokeWidth = 1.7f
+            strokePaint.strokeWidth = 1.7f * fs
             canvas.drawPath(polyPath, strokePaint)
 
             polyPath.reset()
-            polyPath.moveTo(cx, cy - 6.2f)
-            polyPath.lineTo(cx + 6.2f, cy)
-            polyPath.lineTo(cx, cy + 6.2f)
-            polyPath.lineTo(cx - 6.2f, cy)
+            polyPath.moveTo(cx, cy - 6.2f * fs)
+            polyPath.lineTo(cx + 6.2f * fs, cy)
+            polyPath.lineTo(cx, cy + 6.2f * fs)
+            polyPath.lineTo(cx - 6.2f * fs, cy)
             polyPath.close()
             fillPaint.color = gold
             canvas.drawPath(polyPath, fillPaint)
 
             fillPaint.color = crimson
-            canvas.drawCircle(cx, cy, 2.3f, fillPaint)
+            canvas.drawCircle(cx, cy, 2.3f * fs, fillPaint)
             fillPaint.color = gold
-            canvas.drawCircle(cx, cy - 18f, 1.5f, fillPaint)
-            canvas.drawCircle(cx, cy + 18f, 1.5f, fillPaint)
+            canvas.drawCircle(cx, cy - 18f * fs, 1.5f * fs, fillPaint)
+            canvas.drawCircle(cx, cy + 18f * fs, 1.5f * fs, fillPaint)
         }
 
         fun drawFlowerTile(cx: Float, cy: Float) {
             fillPaint.color = teal
             for (i in 0 until 8) {
                 val a = Math.toRadians(i * 45.0)
-                canvas.drawCircle(cx + kotlin.math.cos(a).toFloat() * 8.5f, cy + kotlin.math.sin(a).toFloat() * 8.5f, 2.9f, fillPaint)
+                canvas.drawCircle(
+                    cx + kotlin.math.cos(a).toFloat() * 8.5f * fs,
+                    cy + kotlin.math.sin(a).toFloat() * 8.5f * fs,
+                    2.9f * fs,
+                    fillPaint,
+                )
             }
             fillPaint.color = gold
-            canvas.drawCircle(cx, cy, 5.4f, fillPaint)
+            canvas.drawCircle(cx, cy, 5.4f * fs, fillPaint)
             strokePaint.color = goldDark
-            strokePaint.strokeWidth = 0.9f
-            canvas.drawCircle(cx, cy, 5.4f, strokePaint)
+            strokePaint.strokeWidth = 0.9f * fs
+            canvas.drawCircle(cx, cy, 5.4f * fs, strokePaint)
             fillPaint.color = crimson
-            canvas.drawCircle(cx, cy, 2.2f, fillPaint)
+            canvas.drawCircle(cx, cy, 2.2f * fs, fillPaint)
         }
 
         fun drawRow(y: Float) {
@@ -598,15 +610,20 @@ class TreePainter(
             fillPaint.color = gold
             for (i in 0 until 8) {
                 val a = Math.toRadians(i * 45.0)
-                canvas.drawCircle(cx + kotlin.math.cos(a).toFloat() * 11.5f, cy + kotlin.math.sin(a).toFloat() * 11.5f, 4.2f, fillPaint)
+                canvas.drawCircle(
+                    cx + kotlin.math.cos(a).toFloat() * 11.5f * fs,
+                    cy + kotlin.math.sin(a).toFloat() * 11.5f * fs,
+                    4.2f * fs,
+                    fillPaint,
+                )
             }
             fillPaint.color = teal
-            canvas.drawCircle(cx, cy, 8.2f, fillPaint)
+            canvas.drawCircle(cx, cy, 8.2f * fs, fillPaint)
             fillPaint.color = crimson
-            canvas.drawCircle(cx, cy, 3.6f, fillPaint)
+            canvas.drawCircle(cx, cy, 3.6f * fs, fillPaint)
             strokePaint.color = goldDark
-            strokePaint.strokeWidth = 1.0f
-            canvas.drawCircle(cx, cy, 8.2f, strokePaint)
+            strokePaint.strokeWidth = 1.0f * fs
+            canvas.drawCircle(cx, cy, 8.2f * fs, strokePaint)
         }
         drawCornerRosette(leftX, topY)
         drawCornerRosette(rightX, topY)
@@ -617,20 +634,20 @@ class TreePainter(
         // Gold rules bounding the band (outer and inner)
         strokePaint.alpha = 255
         strokePaint.color = goldDark
-        strokePaint.strokeWidth = 2.6f
+        strokePaint.strokeWidth = 2.6f * fs
         dstRect.set(left, top, right, bottom)
         canvas.drawRect(dstRect, strokePaint)
         strokePaint.color = gold
-        strokePaint.strokeWidth = 1.0f
-        dstRect.set(left + 4f, top + 4f, right - 4f, bottom - 4f)
+        strokePaint.strokeWidth = 1.0f * fs
+        dstRect.set(left + 4f * fs, top + 4f * fs, right - 4f * fs, bottom - 4f * fs)
         canvas.drawRect(dstRect, strokePaint)
         strokePaint.color = goldDark
-        strokePaint.strokeWidth = 2.2f
+        strokePaint.strokeWidth = 2.2f * fs
         dstRect.set(left + band, top + band, right - band, bottom - band)
         canvas.drawRect(dstRect, strokePaint)
         strokePaint.color = gold
-        strokePaint.strokeWidth = 1.0f
-        dstRect.set(left + band + 4f, top + band + 4f, right - band - 4f, bottom - band - 4f)
+        strokePaint.strokeWidth = 1.0f * fs
+        dstRect.set(left + band + 4f * fs, top + band + 4f * fs, right - band - 4f * fs, bottom - band - 4f * fs)
         canvas.drawRect(dstRect, strokePaint)
     }
 
@@ -638,33 +655,34 @@ class TreePainter(
     private fun drawGrassBase(canvas: Canvas, layout: TreeLayout) {
         val trunk = layout.trunkGeometry ?: return
         val cx = trunk.centerX
-        val baseY = trunk.rootBaseY - 4f
-        val rx = (trunk.bottomWidth * 1.5f).coerceIn(220f, 360f)
+        val gs = (trunk.bottomWidth / 186f).coerceIn(1f, 3.2f)
+        val baseY = trunk.rootBaseY - 4f * gs
+        val rx = (trunk.bottomWidth * 1.5f).coerceIn(220f, 1500f)
 
         fillPaint.shader = RadialGradient(
-            cx, baseY + 14f, rx,
+            cx, baseY + 14f * gs, rx,
             intArrayOf(0xFFA6D06C.toInt(), 0xFF74B04C.toInt(), 0xFF4C8A34.toInt()),
             floatArrayOf(0f, 0.55f, 1f),
             Shader.TileMode.CLAMP,
         )
-        dstRect.set(cx - rx, baseY - 14f, cx + rx, baseY + 32f)
+        dstRect.set(cx - rx, baseY - 14f * gs, cx + rx, baseY + 32f * gs)
         canvas.drawOval(dstRect, fillPaint)
         fillPaint.shader = null
 
         val colors = intArrayOf(0xFF2F6B2A.toInt(), 0xFF3E8433.toInt(), 0xFF55993B.toInt(), 0xFF74B04C.toInt(), 0xFF8FC05C.toInt())
         val rnd = java.util.Random(0xA11CE + trunk.bottomWidth.toLong())
-        val blades = 260
+        val blades = (260 * gs).toInt()
         for (i in 0 until blades) {
             val u = rnd.nextFloat() * 2f - 1f
             val bx = cx + u * rx * 0.94f
-            val h = (18f + rnd.nextFloat() * 34f) * (1f - 0.35f * abs(u))
+            val h = (18f + rnd.nextFloat() * 34f) * gs * (1f - 0.35f * abs(u))
             val bend = (rnd.nextFloat() - 0.5f) * h * 0.55f
             fillPaint.color = colors[rnd.nextInt(colors.size)]
             fillPaint.alpha = 255
             polyPath.reset()
-            polyPath.moveTo(bx - 2.4f, baseY + 8f)
+            polyPath.moveTo(bx - 2.4f * gs, baseY + 8f * gs)
             polyPath.quadTo(bx + bend * 0.3f, baseY - h * 0.5f, bx + bend, baseY - h)
-            polyPath.quadTo(bx + bend * 0.5f + 1.8f, baseY - h * 0.45f, bx + 2.4f, baseY + 8f)
+            polyPath.quadTo(bx + bend * 0.5f + 1.8f * gs, baseY - h * 0.45f, bx + 2.4f * gs, baseY + 8f * gs)
             polyPath.close()
             canvas.drawPath(polyPath, fillPaint)
         }
@@ -1163,6 +1181,7 @@ class TreePainter(
         val topHW = trunk.topWidth * 0.5f
         val botHW = trunk.bottomWidth * 0.5f
         val collarHW = botHW * 1.12f
+        val tk = (trunk.bottomWidth / 186f).coerceIn(1f, 4f)
 
         // Organically contoured tapering trunk silhouette ending in a rounded crown neck (zero flat stump top)
         val steps = 36
@@ -1183,9 +1202,9 @@ class TreePainter(
                 baseHalf = baseHalf + (topCapHalfW - baseHalf) * smoothU
             }
             val rootFlare = if (f > 0.78f) ((f - 0.78f) / 0.22f).let { u -> u * u * (botHW * 0.14f) } else 0f
-            val gentleS = kotlin.math.sin(f * Math.PI).toFloat() * -2.2f
-            val barkRippleL = kotlin.math.sin(y * 0.045f) * 2.0f
-            val barkRippleR = kotlin.math.cos(y * 0.041f) * 2.0f
+            val gentleS = kotlin.math.sin(f * Math.PI).toFloat() * -2.2f * tk.coerceAtMost(2f)
+            val barkRippleL = kotlin.math.sin(y * 0.045f / tk.coerceAtMost(2.4f)) * 2.0f * tk
+            val barkRippleR = kotlin.math.cos(y * 0.041f / tk.coerceAtMost(2.4f)) * 2.0f * tk
             val hw = baseHalf + rootFlare
             leftPts += (cx + gentleS - hw + barkRippleL) to y
             rightPts += (cx + gentleS + hw + barkRippleR) to y
@@ -1219,9 +1238,9 @@ class TreePainter(
             val shader = barkShader ?: BitmapShader(barkBmp, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT).also {
                 barkShader = it
             }
-            val scale = 240f / barkBmp.width.coerceAtLeast(1)
+            val scale = max(240f, trunk.bottomWidth * 0.55f) / barkBmp.width.coerceAtLeast(1)
             shaderMatrix.setScale(scale, scale)
-            shaderMatrix.postTranslate(cx - 120f, bodyTop)
+            shaderMatrix.postTranslate(cx - max(120f, trunk.bottomWidth * 0.28f), bodyTop)
             shader.setLocalMatrix(shaderMatrix)
             fillPaint.shader = shader
             canvas.drawPath(polyPath, fillPaint)
@@ -1271,7 +1290,7 @@ class TreePainter(
         }
         strokePaint.color = TreePalette.BARK_OUTLINE
         strokePaint.alpha = 150
-        strokePaint.strokeWidth = 1.4f
+        strokePaint.strokeWidth = 1.4f * tk.coerceAtMost(2.6f)
         canvas.drawPath(leftEdgePath, strokePaint)
         canvas.drawPath(rightEdgePath, strokePaint)
         strokePaint.alpha = 255
@@ -1297,6 +1316,7 @@ class TreePainter(
     ) {
         textPaint.typeface = fonts.name
         textHaloPaint.shader = null
+        val scale = (trunk.bottomWidth / 186f).coerceIn(1f, 3.2f)
 
         trunk.plaques.forEach { plaque ->
             if (plaque.isTopTrunk) {
@@ -1305,16 +1325,17 @@ class TreePainter(
             }
             val label = shortArabicLeafName(plaque.person.name)
             val ph = plaque.height
-            val startTextSize = min(ph * 0.56f, 24f)
+            val startTextSize = min(ph * 0.56f, 24f * scale)
             textPaint.textSize = startTextSize
             val maxAllowedW = (plaque.trunkWidthAtY * 0.76f).coerceAtLeast(62f)
-            val minAllowedW = 50f
-            val measuredW = (textPaint.measureText(label) + 26f).coerceIn(minAllowedW, maxAllowedW)
+            val minAllowedW = 50f * scale
+            val measuredW = (textPaint.measureText(label) + 26f * scale).coerceIn(minAllowedW, maxAllowedW)
             // Keep width inside bark bounds while ensuring flush contact with spouse connectors
             val pw = max(plaque.width - 2f, measuredW).coerceAtMost(maxAllowedW)
             val cx = plaque.cx
             val cy = plaque.cy
             val isSelected = plaque.person.id == selectedPersonId
+            val sw = scale.coerceAtMost(2.4f)
 
             // Cream pill bar (like the stacked name bars on printed family-tree posters)
             val rad = ph * 0.42f
@@ -1323,19 +1344,19 @@ class TreePainter(
             if (isSelected) {
                 fillPaint.shader = null
                 fillPaint.color = 0x44FFD86B
-                dstRect.set(cx - pw * 0.5f - 6f, cy - ph * 0.5f - 6f, cx + pw * 0.5f + 6f, cy + ph * 0.5f + 6f)
-                canvas.drawRoundRect(dstRect, rad + 6f, rad + 6f, fillPaint)
+                dstRect.set(cx - pw * 0.5f - 6f * sw, cy - ph * 0.5f - 6f * sw, cx + pw * 0.5f + 6f * sw, cy + ph * 0.5f + 6f * sw)
+                canvas.drawRoundRect(dstRect, rad + 6f * sw, rad + 6f * sw, fillPaint)
                 strokePaint.color = TreePalette.SELECT_GLOW
                 strokePaint.alpha = 240
-                strokePaint.strokeWidth = 3f
-                canvas.drawRoundRect(dstRect, rad + 6f, rad + 6f, strokePaint)
+                strokePaint.strokeWidth = 3f * sw
+                canvas.drawRoundRect(dstRect, rad + 6f * sw, rad + 6f * sw, strokePaint)
                 strokePaint.alpha = 255
                 dstRect.set(cx - pw * 0.5f, cy - ph * 0.5f, cx + pw * 0.5f, cy + ph * 0.5f)
             }
 
             // Soft drop shadow on bark
             canvas.save()
-            canvas.translate(0f, 3f)
+            canvas.translate(0f, 3f * sw)
             fillPaint.shader = null
             fillPaint.color = 0x501A0F05
             canvas.drawRoundRect(dstRect, rad, rad, fillPaint)
@@ -1356,24 +1377,31 @@ class TreePainter(
             // Antique gold frame + inner hairline
             strokePaint.color = 0xFF8B6422.toInt()
             strokePaint.alpha = 255
-            strokePaint.strokeWidth = 1.9f
+            strokePaint.strokeWidth = 1.9f * sw
             canvas.drawRoundRect(dstRect, rad, rad, strokePaint)
-            dstRect.inset(3.4f, 3.2f)
+            val insetX = 3.4f * sw
+            val insetY = 3.2f * sw
+            dstRect.inset(insetX, insetY)
             strokePaint.color = 0xFFD6B568.toInt()
             strokePaint.alpha = 215
-            strokePaint.strokeWidth = 0.85f
-            canvas.drawRoundRect(dstRect, (rad - 3.4f).coerceAtLeast(1f), (rad - 3.2f).coerceAtLeast(1f), strokePaint)
+            strokePaint.strokeWidth = 0.85f * sw
+            canvas.drawRoundRect(
+                dstRect,
+                (rad - insetX).coerceAtLeast(1f),
+                (rad - insetY).coerceAtLeast(1f),
+                strokePaint,
+            )
             strokePaint.alpha = 255
 
-            val fittedFont = fitTextSize(label, textPaint, pw * 0.74f, startTextSize, 11f)
+            val fittedFont = fitTextSize(label, textPaint, pw * 0.74f, startTextSize, 11f * sw)
             textPaint.color = 0xFF241408.toInt()
             textPaint.textSize = fittedFont
             val baseline = cy - (textPaint.ascent() + textPaint.descent()) * 0.5f
             canvas.drawText(label, cx, baseline, textPaint)
 
             // Small gold diamond caps on both ends of the bar
-            drawDiamondJoint(canvas, cx - pw * 0.5f - 1f, cy, min(3.6f, ph * 0.11f))
-            drawDiamondJoint(canvas, cx + pw * 0.5f + 1f, cy, min(3.6f, ph * 0.11f))
+            drawDiamondJoint(canvas, cx - pw * 0.5f - 1f * sw, cy, min(3.6f * sw, ph * 0.11f))
+            drawDiamondJoint(canvas, cx + pw * 0.5f + 1f * sw, cy, min(3.6f * sw, ph * 0.11f))
         }
     }
 
@@ -1395,9 +1423,17 @@ class TreePainter(
             (trunk.bottomY + 60f)
         }
         val avail = (belowLimit - topLimit).coerceAtLeast(56f)
-        val radius = if (plaque.totalCount == 1) 50f else min(46f, avail * 0.5f).coerceAtLeast(26f)
+        val largeMedallion = plaque.width >= 220f
+        val radius = if (largeMedallion) {
+            min(min(plaque.width, plaque.height) * 0.5f * 0.92f, avail * 0.5f).coerceAtLeast(38f)
+        } else if (plaque.totalCount == 1) {
+            50f
+        } else {
+            min(46f, avail * 0.5f).coerceAtLeast(26f)
+        }
         val cy = if (plaque.indexFromBottom == 0) plaque.cy else min(plaque.cy, belowLimit - radius - 2f)
         val cx = plaque.cx
+        val rk = (radius / 50f).coerceIn(1f, 4.5f)
 
         // Rosette petals ring (alternating antique gold and lapis)
         fillPaint.alpha = 255
@@ -1412,7 +1448,7 @@ class TreePainter(
             canvas.drawCircle(px, py, radius * 0.135f, fillPaint)
             strokePaint.color = 0xFF6E4E18.toInt()
             strokePaint.alpha = 200
-            strokePaint.strokeWidth = 0.7f
+            strokePaint.strokeWidth = 0.7f * rk.coerceAtMost(2.5f)
             canvas.drawCircle(px, py, radius * 0.135f, strokePaint)
             strokePaint.alpha = 255
         }
@@ -1420,7 +1456,7 @@ class TreePainter(
         // Drop shadow under the disc
         fillPaint.alpha = 255
         fillPaint.color = 0x401A0F05
-        canvas.drawCircle(cx + 1.5f, cy + 3f, radius * 0.88f, fillPaint)
+        canvas.drawCircle(cx + 1.5f * rk, cy + 3f * rk, radius * 0.88f, fillPaint)
 
         // Cream disc with warm radial shading (paint alpha also scales the shader)
         fillPaint.alpha = 255
@@ -1435,15 +1471,15 @@ class TreePainter(
         fillPaint.shader = null
 
         strokePaint.color = 0xFF7A5518.toInt()
-        strokePaint.strokeWidth = 2.4f
+        strokePaint.strokeWidth = 2.4f * rk.coerceAtMost(3f)
         canvas.drawCircle(cx, cy, radius * 0.86f, strokePaint)
         strokePaint.color = 0xFFC79A3E.toInt()
-        strokePaint.strokeWidth = 0.9f
+        strokePaint.strokeWidth = 0.9f * rk.coerceAtMost(3f)
         canvas.drawCircle(cx, cy, radius * 0.74f, strokePaint)
 
         if (selected) {
             strokePaint.color = TreePalette.SELECT_GLOW
-            strokePaint.strokeWidth = 3.2f
+            strokePaint.strokeWidth = 3.2f * rk.coerceAtMost(2.5f)
             strokePaint.alpha = 235
             canvas.drawCircle(cx, cy, radius * 0.95f, strokePaint)
             strokePaint.alpha = 255
@@ -1454,14 +1490,14 @@ class TreePainter(
         textPaint.typeface = fonts.name
         textPaint.color = 0xFF2A1808.toInt()
         val startSize = radius * 0.62f
-        val fitted = fitTextSize(label, textPaint, radius * 1.24f, startSize, 11f)
+        val fitted = fitTextSize(label, textPaint, radius * 1.24f, startSize, 11f * rk.coerceAtMost(3f))
         textPaint.textSize = fitted
         val baseline = cy - (textPaint.ascent() + textPaint.descent()) * 0.5f
         canvas.drawText(label, cx, baseline, textPaint)
         // Small gold accent under the name
         strokePaint.color = 0xFFB0822E.toInt()
         strokePaint.alpha = 200
-        strokePaint.strokeWidth = 1.4f
+        strokePaint.strokeWidth = 1.4f * rk.coerceAtMost(3f)
         canvas.drawLine(cx - radius * 0.28f, cy + radius * 0.40f, cx + radius * 0.28f, cy + radius * 0.40f, strokePaint)
         strokePaint.alpha = 255
     }
@@ -1474,44 +1510,45 @@ class TreePainter(
         style: TreeStyle,
     ) {
         val pb = layout.posterBounds
-        val cx = pb.right - 252f
-        val maxW = 300f
+        val ui = posterUi(layout)
+        val cx = pb.right - 252f * ui
+        val maxW = 300f * ui
         val isMeadow = style == TreeStyle.MEADOW_SKY
         val headingColor = if (isMeadow) 0xFFF4DC9C.toInt() else 0xFF7D5618.toInt()
         val ink = if (isMeadow) 0xFFFFF8E2.toInt() else 0xFF3A2513.toInt()
         val halo = if (isMeadow) 0xCC121A08.toInt() else 0xC0FAF4E6.toInt()
 
-        val topY = pb.bottom - 322f
+        val topY = pb.bottom - 322f * ui
         // Skip the block if any card occupies that corner.
         val anyCard = layout.cards.any { c ->
-            c.x < cx + maxW * 0.5f + 12f && c.x + c.width > cx - maxW * 0.5f - 12f &&
-                c.y < topY + 210f && c.y + c.height > topY - 40f
+            c.x < cx + maxW * 0.5f + 12f * ui && c.x + c.width > cx - maxW * 0.5f - 12f * ui &&
+                c.y < topY + 210f * ui && c.y + c.height > topY - 40f * ui
         }
         if (anyCard) return
 
         val heading = "نبذة عن العائلة"
         textPaint.typeface = fonts.name
         textPaint.color = headingColor
-        val headSize = fitTextSize(heading, textPaint, maxW, 30f, 18f)
+        val headSize = fitTextSize(heading, textPaint, maxW, 30f * ui, 18f * ui)
         textPaint.textSize = headSize
         textHaloPaint.typeface = fonts.name
         textHaloPaint.textSize = headSize
         textHaloPaint.color = halo
-        textHaloPaint.strokeWidth = 3.2f
+        textHaloPaint.strokeWidth = 3.2f * ui
         if (isMeadow) canvas.drawText(heading, cx, topY, textHaloPaint)
         canvas.drawText(heading, cx, topY, textPaint)
 
-        val ruleY = topY + 16f
+        val ruleY = topY + 16f * ui
         strokePaint.color = if (isMeadow) 0xFFE5C46E.toInt() else 0xFF9C7228.toInt()
         strokePaint.alpha = 185
-        strokePaint.strokeWidth = 1.0f
-        canvas.drawLine(cx - 96f, ruleY, cx - 8f, ruleY, strokePaint)
-        canvas.drawLine(cx + 8f, ruleY, cx + 96f, ruleY, strokePaint)
+        strokePaint.strokeWidth = 1.0f * ui
+        canvas.drawLine(cx - 96f * ui, ruleY, cx - 8f * ui, ruleY, strokePaint)
+        canvas.drawLine(cx + 8f * ui, ruleY, cx + 96f * ui, ruleY, strokePaint)
         strokePaint.alpha = 255
-        drawDiamondJoint(canvas, cx, ruleY, 3.2f)
+        drawDiamondJoint(canvas, cx, ruleY, 3.2f * ui)
 
         textPaint.typeface = fonts.body
-        val bodySize = 19f
+        val bodySize = 19f * ui
         textPaint.textSize = bodySize
         val desc = tree.description.trim()
         val lines = ArrayList<String>()
@@ -1525,9 +1562,9 @@ class TreePainter(
         textHaloPaint.typeface = fonts.body
         textHaloPaint.textSize = bodySize
         textHaloPaint.color = halo
-        textHaloPaint.strokeWidth = 3.0f
-        var y = ruleY + 28f
-        val lineGap = 26f
+        textHaloPaint.strokeWidth = 3.0f * ui
+        var y = ruleY + 28f * ui
+        val lineGap = 26f * ui
         lines.forEach { line ->
             if (isMeadow) canvas.drawText(line, cx, y, textHaloPaint)
             canvas.drawText(line, cx, y, textPaint)
@@ -1565,14 +1602,15 @@ class TreePainter(
 
         val titleText = tree.designerTitle.trim().ifEmpty { "تصميم وإعداد" }
         val isMeadow = style == TreeStyle.MEADOW_SKY
-        val cx = 275f
-        val maxTextW = 220f
-        val bottom = layout.posterBounds.bottom - 245f
+        val ui = posterUi(layout)
+        val cx = 275f * ui
+        val maxTextW = 220f * ui
+        val bottom = layout.posterBounds.bottom - 245f * ui
         val hasStrokes = strokes.isNotEmpty()
-        val padW = 186f
-        val padH = 54f
+        val padW = 186f * ui
+        val padH = 54f * ui
         val padLeft = cx - padW * 0.5f
-        val totalH = if (hasStrokes) 118f else 68f
+        val totalH = (if (hasStrokes) 118f else 68f) * ui
         val top = bottom - totalH
 
         val titleColor = if (isMeadow) 0xFFF4DC9C.toInt() else 0xFF7D5618.toInt()
@@ -1582,30 +1620,30 @@ class TreePainter(
         // Designer title directly on poster surface (no sticker card)
         textPaint.typeface = fonts.bodyBold
         textPaint.color = titleColor
-        val titleSize = fitTextSize(titleText, textPaint, maxTextW, 18f, 12f)
+        val titleSize = fitTextSize(titleText, textPaint, maxTextW, 18f * ui, 12f * ui)
         textPaint.textSize = titleSize
         textHaloPaint.typeface = fonts.bodyBold
         textHaloPaint.textSize = titleSize
         textHaloPaint.color = haloColor
-        textHaloPaint.strokeWidth = 3.0f
-        if (isMeadow) canvas.drawText(titleText, cx, top + 16f, textHaloPaint)
-        canvas.drawText(titleText, cx, top + 16f, textPaint)
+        textHaloPaint.strokeWidth = 3.0f * ui
+        if (isMeadow) canvas.drawText(titleText, cx, top + 16f * ui, textHaloPaint)
+        canvas.drawText(titleText, cx, top + 16f * ui, textPaint)
 
         // Subtle ornamental antique-gold hairline divider with tiny center diamond
-        val ruleY = top + 28f
+        val ruleY = top + 28f * ui
         strokePaint.color = if (isMeadow) 0xFFE5C46E.toInt() else 0xFF9C7228.toInt()
         strokePaint.alpha = 185
-        strokePaint.strokeWidth = 1.0f
-        canvas.drawLine(cx - 64f, ruleY, cx - 8f, ruleY, strokePaint)
-        canvas.drawLine(cx + 8f, ruleY, cx + 64f, ruleY, strokePaint)
+        strokePaint.strokeWidth = 1.0f * ui
+        canvas.drawLine(cx - 64f * ui, ruleY, cx - 8f * ui, ruleY, strokePaint)
+        canvas.drawLine(cx + 8f * ui, ruleY, cx + 64f * ui, ruleY, strokePaint)
         fillPaint.shader = null
         fillPaint.color = strokePaint.color
         fillPaint.alpha = 200
         polyPath.reset()
-        polyPath.moveTo(cx, ruleY - 3.5f)
-        polyPath.lineTo(cx + 3.5f, ruleY)
-        polyPath.lineTo(cx, ruleY + 3.5f)
-        polyPath.lineTo(cx - 3.5f, ruleY)
+        polyPath.moveTo(cx, ruleY - 3.5f * ui)
+        polyPath.lineTo(cx + 3.5f * ui, ruleY)
+        polyPath.lineTo(cx, ruleY + 3.5f * ui)
+        polyPath.lineTo(cx - 3.5f * ui, ruleY)
         polyPath.close()
         canvas.drawPath(polyPath, fillPaint)
         fillPaint.alpha = 255
@@ -1613,7 +1651,7 @@ class TreePainter(
 
         // Calligraphic manuscript signature strokes directly in poster ink
         if (hasStrokes) {
-            val padTop = ruleY + 6f
+            val padTop = ruleY + 6f * ui
             strokes.forEach { stroke ->
                 val pts = stroke.points
                 polyPath.reset()
@@ -1633,12 +1671,12 @@ class TreePainter(
                 if (isMeadow) {
                     strokePaint.color = haloColor
                     strokePaint.alpha = 210
-                    strokePaint.strokeWidth = 4.6f
+                    strokePaint.strokeWidth = 4.6f * ui
                     canvas.drawPath(polyPath, strokePaint)
                 }
                 strokePaint.color = inkColor
                 strokePaint.alpha = 242
-                strokePaint.strokeWidth = 2.6f
+                strokePaint.strokeWidth = 2.6f * ui
                 canvas.drawPath(polyPath, strokePaint)
             }
             strokePaint.alpha = 255
@@ -1648,13 +1686,13 @@ class TreePainter(
         if (nameText.isNotEmpty()) {
             textPaint.typeface = fonts.name
             textPaint.color = inkColor
-            val nameSize = fitTextSize(nameText, textPaint, maxTextW, 24f, 14f)
+            val nameSize = fitTextSize(nameText, textPaint, maxTextW, 24f * ui, 14f * ui)
             textPaint.textSize = nameSize
             textHaloPaint.typeface = fonts.name
             textHaloPaint.textSize = nameSize
             textHaloPaint.color = haloColor
-            textHaloPaint.strokeWidth = 3.4f
-            val nameY = bottom - 6f
+            textHaloPaint.strokeWidth = 3.4f * ui
+            val nameY = bottom - 6f * ui
             if (isMeadow) canvas.drawText(nameText, cx, nameY, textHaloPaint)
             canvas.drawText(nameText, cx, nameY, textPaint)
         }

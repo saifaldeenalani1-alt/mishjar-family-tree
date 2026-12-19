@@ -67,6 +67,12 @@ class PreviewExportTest {
         writeHtmlPreview(baseTree.copy(style = TreeStyle.MEADOW_SKY, hideFemales = true), File("build/preview/android-meadow-nofemales.html"))
     }
 
+    @Test
+    fun writeStressPreviewOne() {
+        val spec = StressLayoutFixture.build(generations = 21, minPeople = 520, style = TreeStyle.HERITAGE_GOLD, trunkCount = 1, seed = 9917L)
+        writeHtmlPreview(spec.tree, File("build/preview/stress-21g-heritage_gold.html"))
+    }
+
     private fun caseAbdulMajeed7Tree(): FamilyTree {
         var t = FamilyTree(
             id = "case1-abdulmajeed7",

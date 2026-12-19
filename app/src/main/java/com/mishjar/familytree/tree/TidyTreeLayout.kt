@@ -1,4 +1,4 @@
-﻿package com.mishjar.familytree.tree
+package com.mishjar.familytree.tree
 
 import com.mishjar.familytree.data.FamilyTree
 import com.mishjar.familytree.data.Person
@@ -8,6 +8,7 @@ import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.sqrt
 
 /**
@@ -115,6 +116,22 @@ object TidyTreeLayout {
         // absolute (filled after shifting)
         var personCx = 0f
         var companionCx = FloatArray(0)
+
+        // Candelabra crown placement (organic large-tree engine).
+        var depthSpan = 0
+        var subtreeCount = 0
+        var laneUnitW = 0f
+        var laneLeft = 0f
+        var laneWidth = 0f
+        var laneCenter = 0f
+        var depthInLane = 0
+        var laneStep = 0f
+        var baseY = 0f
+        var tiltRad = 0f
+        var sideSign = 1f
+        var dfsIndex = 0
+        var relX = 0f
+        var droop = 0f
     }
 
     private class Forest(
@@ -123,6 +140,17 @@ object TidyTreeLayout {
         val all: List<TNode>,
         val maxRow: Int,
     )
+
+    private class CrownLane(val root: TNode, val nodes: List<TNode>) {
+        var width = 0f
+        var left = 0f
+        var side = 1
+        var minRow = 0
+        var maxRow = 0
+        var cardCount = 0
+        var rows: List<List<TNode>> = emptyList()
+        var rowWidths: FloatArray = FloatArray(0)
+    }
 
     private fun buildForest(tree: FamilyTree, trunkChain: List<Person>): Forest {
         val byId = tree.persons.associateBy { it.id }
@@ -293,6 +321,7 @@ object TidyTreeLayout {
     private fun computeCompact(
         forest: Forest,
         m: Metrics,
+        rowGap: (Int) -> Float = { m.siblingGap() },
         spineHalfAtRow: (Int) -> Float,
     ): Float {
         val gap = m.siblingGap()
@@ -408,7 +437,8 @@ object TidyTreeLayout {
         // 5. Compact every row against the trunk. Each row starts at the trunk edge,
         //    so the width equals the busiest generation instead of the sum of all branches.
         for (row in 0..forest.maxRow) {
-            var cursorL = -maxOf(spineHalfAtRow(row), spineExtLeft[row]) - gap
+            val rowGap = rowGap(row)
+            var cursorL = -maxOf(spineHalfAtRow(row), spineExtLeft[row]) - rowGap
             forest.all.filter { it.row == row && it.side == -1 }
                 .sortedByDescending { it.dfsOrder }
                 .forEach { node ->
@@ -423,10 +453,10 @@ object TidyTreeLayout {
                         node.companionCx[k] = c - node.spouseWs[k] * 0.5f
                         c -= node.spouseWs[k] + hGap
                     }
-                    cursorL = leftEdge - gap
+                    cursorL = leftEdge - rowGap
                 }
 
-            var cursorR = maxOf(spineHalfAtRow(row), spineExtRight[row]) + gap
+            var cursorR = maxOf(spineHalfAtRow(row), spineExtRight[row]) + rowGap
             forest.all.filter { it.row == row && it.side == 1 }
                 .sortedBy { it.dfsOrder }
                 .forEach { node ->
@@ -439,7 +469,7 @@ object TidyTreeLayout {
                         node.companionCx[k] = c + node.spouseWs[k] * 0.5f
                         c += node.spouseWs[k] + hGap
                     }
-                    cursorR = leftEdge + node.groupW + gap
+                    cursorR = leftEdge + node.groupW + rowGap
                 }
         }
 
@@ -490,8 +520,2089 @@ object TidyTreeLayout {
         return if (tree.style.isGeometric) {
             buildGeometric(tree, trunkChain, forest)
         } else {
-            buildOrganic(tree, trunkChain, forest)
+            buildOrganicV4(tree, trunkChain, forest)
         }
+    }
+
+    // ------------------------------------------------------------------
+    // Organic dome-tree poster, revision 4
+    // ------------------------------------------------------------------
+
+    private fun buildOrganicV4(
+        tree: FamilyTree,
+        trunkChain: List<Person>,
+        forest: Forest,
+    ): TreeLayout {
+        val n = tree.persons.size
+        val maxRow = forest.maxRow
+        val trunkCount = forest.spine.size
+        val trunkTopIdx = trunkCount - 1
+
+        val s = sqrt(280f / n.coerceAtLeast(1).toFloat()).coerceIn(0.58f, 0.94f)
+        val cardW = 74f * s
+        val cardH = 98f * s
+        val hGap = max(10f, cardW * 0.22f)
+        val siblingGap = maxOf(20f, cardW * 0.50f, cardH * 0.20f)
+        // Rows are bent into a gentle dome by an exact vertical homeomorphism. The extra
+        // inter-row clearance absorbs the arch differential so limbs always rise cleanly
+        // above the row beneath them and no two rotated cards can ever touch.
+        val tiltPad = cardH * 0.045f
+        val capAmp = cardH * 4.0f
+        val branchGap = max(58f, cardH * 0.88f)
+        val rowStep = cardH + branchGap
+        fun sideMarginFor(width: Float): Float =
+            maxOf(SIDE_MARGIN_MIN, cardW * 1.4f, width * 0.05f)
+        val minLimbW = 1.6f
+
+        fun hashJitter(id: String, spread: Float): Float {
+            val h = id.hashCode()
+            return (((h % 101) + 101) % 101 / 100f - 0.5f) * spread
+        }
+
+        val metrics = object : Metrics {
+            override fun roleOf(node: TNode): LeafRole = when {
+                node.spine -> LeafRole.TRUNK_FOUNDER
+                node.children.isEmpty() -> LeafRole.TERMINAL_LEAF
+                node.parent?.spine == true -> LeafRole.ORIGIN_MAJOR
+                else -> LeafRole.ORIGIN_BRANCH
+            }
+            override fun ownW(person: Person, role: LeafRole): Float = cardW
+            override fun ownH(person: Person, role: LeafRole): Float = cardH
+            override fun compW(person: Person): Float = cardW
+            override fun compH(person: Person): Float = cardH
+            override fun hGap(): Float = hGap
+            override fun siblingGap(): Float = siblingGap
+            override fun tiltPad(node: TNode, halfSpan: Float): Float = tiltPad
+            override fun spineExtents(node: TNode, w: Float, halfSpan: Float, compWs: FloatArray): Pair<Float, Float> {
+                val base = max(w * 0.5f, 78f) + 4f
+                var left = base
+                var right = base
+                if (compWs.isNotEmpty()) {
+                    var total = 0f
+                    compWs.forEachIndexed { i, cw ->
+                        if (i > 0) total += hGap
+                        total += cw
+                    }
+                    right = max(right, base + 10f + total + tiltPad)
+                }
+                return left to right
+            }
+            override fun spineSplitGap(): Float = 16f
+            override fun leafScale(): Float = s
+        }
+        sizeNodes(forest, metrics)
+
+        // Subtree sizes drive bough thickness (thick main forks, slender leaf twigs).
+        fun countSub(node: TNode): Int {
+            if (node.spine) return 1
+            var c = 1 + node.companions.size
+            node.children.forEach { c += countSub(it) }
+            node.subtreeCount = c
+            return c
+        }
+        forest.all.forEach { if (it.spine) it.children.forEach { c -> countSub(c) } }
+
+        // Iteratively size poster + trunk until the trunk clearance and row packing settle.
+        var posterW = (cardW * 42f).coerceAtLeast(1500f)
+        var topPad = TOP_HEADER_CLEARANCE
+        var topW = 108f
+        var bottomW = 210f
+        var medR = 58f
+        var boughBand = 84f
+        var gapAroundTrunk = medR + boughBand
+        var rowY = FloatArray(maxRow + 1)
+        var trunkTopY = 0f
+        var trunkBottomY = 0f
+        var rootBaseY = 0f
+        var posterH = 0f
+        var halfW = 0f
+        var tempTrunk: TrunkGeometry? = null
+
+        fun derive(pw: Float) {
+            posterW = pw
+            val ui = (pw / 1500f).coerceIn(1f, 1.85f)
+            topPad = max(TOP_HEADER_CLEARANCE, 464f * ui + 72f)
+            bottomW = max(180f, pw * 0.19f)
+            topW = max(100f, min(pw * 0.080f, bottomW * 0.50f))
+            medR = max(54f, max(bottomW * 0.33f, pw * 0.025f))
+            boughBand = max(cardH * 1.25f, 86f)
+            gapAroundTrunk = medR + boughBand
+            rowY = FloatArray(maxRow + 1)
+            rowY[maxRow] = topPad + cardH
+            for (r in maxRow downTo 1) {
+                val gap = if (r - 1 == trunkTopIdx || r == trunkTopIdx) gapAroundTrunk else rowStep
+                rowY[r - 1] = rowY[r] + gap
+            }
+            val lowerSpan = rowY[0] - rowY[trunkTopIdx]
+            val drop = if (trunkCount == 1) {
+                max(420f, bottomW * 0.68f)
+            } else {
+                max(120f, max(720f, medR * 3.2f) - lowerSpan)
+            }
+            trunkTopY = rowY[trunkTopIdx] - medR * 0.92f
+            trunkBottomY = rowY[0] + drop
+            rootBaseY = trunkBottomY + 0.55f * bottomW
+            posterH = trunkBottomY + 0.94f * bottomW + 78f
+            tempTrunk = TrunkGeometry(
+                centerX = 0f,
+                topY = trunkTopY,
+                bottomY = trunkBottomY,
+                rootBaseY = rootBaseY,
+                topWidth = topW,
+                bottomWidth = bottomW,
+                hasLowerSideBranches = trunkCount > 1,
+                plaques = emptyList(),
+            )
+        }
+
+        fun spineHalfAtRow(row: Int): Float {
+            // Only rows that actually carry a trunk plaque need to reserve trunk width.
+            // Canopy generations above the trunk top form one continuous crown.
+            if (row > trunkTopIdx) return 0f
+            val y = rowY[row]
+            var half = tempTrunk!!.widthAtY(y) * 0.5f
+            if (row == trunkTopIdx) half = max(half, medR + 4f)
+            return half
+        }
+
+        // Dome the canopy horizontally without disturbing planarity: each generation row
+        // uses its own inter-group gap. Cards keep their full size, so gaps can shrink at
+        // the crown top without ever overlapping a neighbour. The widest band sits a little
+        // below mid-crown, the top generations taper, and the two root boughs spread wide.
+        fun canopySiblingGap(row: Int): Float {
+            if (row <= trunkTopIdx) return siblingGap
+            val canopyRows = (maxRow - trunkTopIdx).coerceAtLeast(1)
+            val t = (row - trunkTopIdx - 1f) / (canopyRows - 1).coerceAtLeast(1).toFloat()
+            if (row == trunkTopIdx + 1 &&
+                forest.all.count { it.row == row && !it.spine } <= 10
+            ) {
+                val scaleDown = (0.69f / s).coerceAtMost(1f)
+                return siblingGap * (7f * scaleDown * scaleDown).coerceIn(2.5f, 7f)
+            }
+            fun ease(x: Float): Float = x * x * (3f - 2f * x)
+            val g = when {
+                t < 0.25f -> 0.45f + 0.62f * ease(t / 0.25f)
+                t < 0.55f -> 1.07f
+                else -> 1.07f - 0.72f * ease(((t - 0.55f) / 0.45f).coerceIn(0f, 1f))
+            }
+            return siblingGap * g
+        }
+
+        var pw = posterW
+        for (i in 0 until 10) {
+            derive(pw)
+            val hw = computeCompact(
+                forest,
+                metrics,
+                rowGap = { row -> canopySiblingGap(row) },
+            ) { row -> spineHalfAtRow(row) }
+            val npw = 2f * (hw + sideMarginFor(pw))
+            halfW = hw
+            if (abs(npw - pw) < 0.25f) {
+                pw = npw
+                break
+            }
+            pw = npw
+        }
+        derive(pw)
+        halfW = computeCompact(
+            forest,
+            metrics,
+            rowGap = { row -> canopySiblingGap(row) },
+        ) { row -> spineHalfAtRow(row) }
+        posterW = 2f * (halfW + sideMarginFor(pw))
+        val centerX = posterW * 0.5f
+        val archRef = posterW * 0.5f
+        // Cap the arch gradient against leaf width so near-edge cards and limbs stay
+        // clear while wide posters get a visibly domed canopy.
+        val archAmp = min(capAmp, (archRef / cardW) * 7f)
+        val finalTrunk = tempTrunk!!
+
+        fun archAt(x: Float): Float {
+            val u = (x - centerX) / archRef
+            return archAmp * u * u
+        }
+
+        // Absolute placement around the trunk axis.
+        forest.all.forEach { node ->
+            if (node.spine) {
+                node.personCx = centerX
+            } else {
+                node.personCx += centerX
+            }
+            node.companionCx.forEachIndexed { k, _ -> node.companionCx[k] += centerX }
+        }
+
+        fun tiltFor(id: String, x: Float, baseMag: Float, rangeMag: Float): Float {
+            val rel = x - centerX
+            val side = when {
+                rel < -0.5f -> -1f
+                rel > 0.5f -> 1f
+                else -> if ((id.hashCode() and 1) == 0) 1f else -1f
+            }
+            val u = (abs(rel) / archRef).coerceIn(0f, 1f)
+            val mag = (baseMag + rangeMag * u + hashJitter(id, 0.06f)).coerceIn(0.06f, 0.30f)
+            return side * mag
+        }
+
+        forest.all.forEach { node ->
+            if (!node.spine) {
+                node.baseY = rowY[node.row] + archAt(node.personCx)
+                node.droop = archAt(node.personCx)
+                node.tiltRad = tiltFor(node.person.id, node.personCx, 0.10f, 0.16f)
+                node.sideSign = if (node.personCx < centerX) -1f else 1f
+            } else {
+                node.baseY = rowY[node.row]
+                node.tiltRad = 0f
+                node.sideSign = 0f
+            }
+        }
+
+        // Plaques and dynamic trunk metrics.
+        val plaqueScale = (bottomW / 186f).coerceIn(1f, 3.2f)
+        val plaqueH = max(36f, min(cardH * 1.35f, bottomW * 0.11f))
+        val plaqueFont = min(plaqueH * 0.56f, 24f * plaqueScale)
+        val plaques = forest.spine.mapIndexed { idx, node ->
+            val isTop = idx == trunkTopIdx
+            val cy = rowY[idx]
+            val tw = finalTrunk.widthAtY(cy)
+            val label = shortArabicLeafName(node.person.name)
+            val pw2 = if (isTop) {
+                2f * medR
+            } else {
+                (TreeLayoutEngine.estimateArabicTextWidth(label, plaqueFont) + 30f * (bottomW / 188f).coerceIn(1f, 3f))
+                    .coerceIn(58f, (tw * 0.72f).coerceAtLeast(70f))
+            }
+            val ph = if (isTop) 2f * medR else plaqueH
+            TrunkPlaque(
+                person = node.person,
+                indexFromBottom = idx,
+                totalCount = trunkCount,
+                cx = centerX,
+                cy = cy,
+                width = pw2,
+                height = ph,
+                trunkWidthAtY = tw,
+                isTopTrunk = isTop,
+            )
+        }
+        val trunkGeometry = finalTrunk.copy(centerX = centerX, plaques = plaques)
+
+        val cards = ArrayList<PersonCard>(n)
+        val limbs = ArrayList<OakLimb>()
+        val links = ArrayList<TreeLink>()
+        val leafIds = HashSet<String>()
+
+        // Mapped limb emitter: builds the planar flat-row curve, samples it and applies
+        // the global vertical arch homeomorphism H(x, y) = (x, y + archAt(x)).
+        fun mapY(x: Float, y: Float): Float = y + archAt(x)
+
+        fun emitMappedLimb(
+            parentId: String,
+            childId: String,
+            startFlatX: Float,
+            startFlatY: Float,
+            endFlatX: Float,
+            endFlatY: Float,
+            w0: Float,
+            w1: Float,
+            softRoot: Boolean,
+            parentRow: Int,
+            childRow: Int,
+            leafLink: Boolean,
+            flare: Float = 1.35f,
+        ) {
+            val gap = startFlatY - endFlatY
+            if (gap <= 1f) return
+            val control = 0.54f * gap
+            val p1x = startFlatX
+            val p1y = startFlatY - control
+            val p2x = endFlatX
+            val p2y = endFlatY + control
+
+            fun cubicX(t: Float): Float {
+                val u = 1f - t
+                return u * u * u * startFlatX + 3f * u * u * t * p1x + 3f * u * t * t * p2x + t * t * t * endFlatX
+            }
+            fun cubicY(t: Float): Float {
+                val u = 1f - t
+                return u * u * u * startFlatY + 3f * u * u * t * p1y + 3f * u * t * t * p2y + t * t * t * endFlatY
+            }
+
+            // Uniform start/end y and identical cubic easing in x and y keep every row band
+            // planar: children keep DFS order, so flat-space limbs never cross. The vertical
+            // arch map is a homeomorphism and preserves that guarantee on the poster.
+            val samples = 9
+            val wps = ArrayList<BranchWaypoint>(samples + 1)
+            for (i in 0..samples) {
+                val t = i / samples.toFloat()
+                val x = cubicX(t)
+                val y = cubicY(t)
+                val w = w0 + (w1 - w0) * t.toDouble().pow(1.35).toFloat()
+                wps += BranchWaypoint(x, mapY(x, y), w)
+            }
+            limbs += OakLimb(
+                waypoints = wps,
+                startDirX = null,
+                startDirY = null,
+                endDirX = null,
+                endDirY = null,
+                flare = flare,
+                softRoot = softRoot,
+                tension0 = 0.38f,
+                tension1 = 0.38f,
+                parentId = parentId,
+                childId = childId,
+            )
+            val sx = wps.first().x
+            val sy = wps.first().y
+            val ex = wps.last().x
+            val ey = wps.last().y
+            links += TreeLink(
+                x1 = sx,
+                y1 = sy,
+                x2 = ex,
+                y2 = ey,
+                startLevel = parentRow,
+                endSpread = 0f,
+                endAngle = 0f,
+                targetLevel = childRow,
+                startAngle = 0f,
+                isLeafLink = leafLink,
+                parentId = parentId,
+                childId = childId,
+            )
+        }
+
+        val limbW0Base = 13f * max(0.72f, s)
+        val limbW1Base = 5.4f * max(0.72f, s)
+        val limbW1Leaf = max(minLimbW, 2.0f * s)
+
+        // 1. Trunk ancestor cards.
+        forest.spine.forEachIndexed { idx, node ->
+            val plaque = plaques[idx]
+            cards += PersonCard(
+                person = node.person,
+                x = plaque.cx - plaque.width * 0.5f,
+                y = plaque.cy - plaque.height * 0.5f,
+                width = plaque.width,
+                height = plaque.height,
+                isSpouse = false,
+                level = node.row,
+                tiltAngle = 0f,
+                role = LeafRole.TRUNK_FOUNDER,
+                stemX = plaque.cx,
+                stemY = plaque.cy,
+                leafScale = s,
+            )
+        }
+
+        // 2. Trunk companions beside their ancestor plaque.
+        val twigLimbs = ArrayList<OakLimb>()
+        forest.spine.forEachIndexed { idx, node ->
+            val plaque = plaques[idx]
+            val isTop = idx == trunkTopIdx
+            node.companions.forEachIndexed { k, spouse ->
+                val cx = node.companionCx[k]
+                val baseY = rowY[node.row] + archAt(cx)
+                val tilt = tiltFor(spouse.id, cx, 0.08f, 0.12f)
+                cards += PersonCard(
+                    person = spouse,
+                    x = cx - cardW * 0.5f,
+                    y = baseY - cardH,
+                    width = cardW,
+                    height = cardH,
+                    isSpouse = true,
+                    level = node.row,
+                    tiltAngle = tilt,
+                    role = LeafRole.COMPANION_SPOUSE,
+                    stemX = cx,
+                    stemY = baseY,
+                    leafScale = s,
+                )
+                val side = if (cx < centerX) -1f else 1f
+                val trunkHalfHere = if (isTop) medR * 0.86f else finalTrunk.widthAtY(baseY) * 0.42f
+                val sx = centerX + side * trunkHalfHere
+                val sy = baseY
+                twigLimbs += OakLimb(
+                    waypoints = listOf(
+                        BranchWaypoint(sx, sy, max(2.2f, 5.2f * s)),
+                        BranchWaypoint(cx, baseY, max(1.5f, 2.4f * s)),
+                    ),
+                    startDirX = side,
+                    startDirY = 0f,
+                    endDirX = side,
+                    endDirY = 0f,
+                    flare = 1.1f,
+                    softRoot = true,
+                    tension0 = 0.25f,
+                    tension1 = 0.25f,
+                    parentId = node.person.id,
+                    childId = spouse.id,
+                )
+                links += TreeLink(
+                    x1 = sx,
+                    y1 = sy,
+                    x2 = cx,
+                    y2 = baseY,
+                    startLevel = node.row,
+                    endSpread = 0f,
+                    endAngle = 0f,
+                    targetLevel = node.row,
+                    startAngle = 0f,
+                    isLeafLink = true,
+                    parentId = node.person.id,
+                    childId = spouse.id,
+                )
+            }
+        }
+
+        // 3. Canopy leaf cards.
+        forest.all.forEach { node ->
+            if (node.spine) return@forEach
+            val cx = node.personCx
+            val baseY = node.baseY
+            cards += PersonCard(
+                person = node.person,
+                x = cx - cardW * 0.5f,
+                y = baseY - cardH,
+                width = cardW,
+                height = cardH,
+                isSpouse = false,
+                level = node.row,
+                tiltAngle = node.tiltRad,
+                role = node.role,
+                stemX = cx,
+                stemY = baseY,
+                leafScale = s,
+            )
+            if (node.children.isEmpty()) leafIds += node.person.id
+            node.companions.forEachIndexed { k, spouse ->
+                val scx = node.companionCx[k]
+                val st = tiltFor(spouse.id, scx, 0.08f, 0.12f)
+                cards += PersonCard(
+                    person = spouse,
+                    x = scx - cardW * 0.5f,
+                    y = baseY - cardH,
+                    width = cardW,
+                    height = cardH,
+                    isSpouse = true,
+                    level = node.row,
+                    tiltAngle = st,
+                    role = LeafRole.COMPANION_SPOUSE,
+                    stemX = scx,
+                    stemY = baseY,
+                    leafScale = s,
+                )
+            }
+        }
+
+        // 4. Parent -> child limbs.
+        forest.all.forEach { parent ->
+            if (parent.children.isEmpty()) return@forEach
+            if (parent.spine) {
+                val isTop = parent.row == trunkTopIdx
+                parent.children.forEach { child ->
+                    if (child.spine) return@forEach
+                    val side = if (child.personCx < centerX - 0.5f) -1f else 1f
+                    val w0: Float
+                    val w1: Float
+                    if (isTop) {
+                        w0 = ((16f + 3.6f * sqrt(child.subtreeCount.toFloat())) * s)
+                            .coerceIn(12f * s, cardW * 1.15f)
+                        w1 = if (child.children.isEmpty()) max(limbW1Leaf, 3.0f * s) else max(4.2f * s, w0 * 0.55f)
+                        emitMappedLimb(
+                            parentId = parent.person.id,
+                            childId = child.person.id,
+                            startFlatX = centerX,
+                            startFlatY = rowY[parent.row] - cardH,
+                            endFlatX = child.personCx,
+                            endFlatY = rowY[child.row],
+                            w0 = w0,
+                            w1 = w1,
+                            softRoot = true,
+                            parentRow = parent.row,
+                            childRow = child.row,
+                            leafLink = child.children.isEmpty(),
+                        )
+                    } else {
+                        w0 = ((13f + 3.0f * sqrt(child.subtreeCount.toFloat())) * s)
+                            .coerceIn(9f * s, cardW * 0.95f)
+                        w1 = if (child.children.isEmpty()) max(limbW1Leaf, 2.8f * s) else max(3.8f * s, w0 * 0.55f)
+                        emitMappedLimb(
+                            parentId = parent.person.id,
+                            childId = child.person.id,
+                            startFlatX = centerX,
+                            startFlatY = rowY[parent.row] - cardH,
+                            endFlatX = child.personCx,
+                            endFlatY = rowY[child.row],
+                            w0 = w0,
+                            w1 = w1,
+                            softRoot = true,
+                            parentRow = parent.row,
+                            childRow = child.row,
+                            leafLink = child.children.isEmpty(),
+                        )
+                    }
+                }
+            } else {
+                val parentStartY = rowY[parent.row] - cardH
+                parent.children.forEach { child ->
+                    if (child.spine) return@forEach
+                    val w0 = ((11f + 2.8f * sqrt(child.subtreeCount.toFloat())) * s)
+                        .coerceIn(7.5f * s, cardW * 0.85f)
+                    val w1 = if (child.children.isEmpty()) max(limbW1Leaf, 3.0f * s)
+                    else max(3.8f * s, w0 * 0.58f)
+                    emitMappedLimb(
+                        parentId = parent.person.id,
+                        childId = child.person.id,
+                        startFlatX = parent.personCx,
+                        startFlatY = parentStartY,
+                        endFlatX = child.personCx,
+                        endFlatY = rowY[child.row],
+                        w0 = w0,
+                        w1 = w1,
+                        softRoot = false,
+                        parentRow = parent.row,
+                        childRow = child.row,
+                        leafLink = child.children.isEmpty(),
+                    )
+                }
+            }
+        }
+        limbs += twigLimbs
+
+        // 5. Poster metadata.
+        val canopyCards = cards.filter { it.role != LeafRole.TRUNK_FOUNDER }
+        val canopyTopY = canopyCards.minOfOrNull { it.y } ?: topPad
+        val canopyBottomY = canopyCards.maxOfOrNull { it.y + it.height } ?: trunkTopY
+        val crownMidY = (canopyTopY + canopyBottomY) * 0.5f
+        val crownRx = (halfW + cardW * 0.4f).coerceAtLeast(120f)
+        val crownRy = ((canopyBottomY - canopyTopY) * 0.5f + cardH).coerceAtLeast(120f)
+        val baseSpec = PosterSpec.forStyle(tree.style)
+        val spec = baseSpec.copy(
+            width = posterW,
+            height = posterH,
+            canopyCx = centerX,
+            canopyCy = crownMidY,
+            canopyRx = crownRx,
+            canopyRy = crownRy,
+            crownY = trunkTopY,
+            ringOriginY = trunkTopY,
+            ringRx = crownRx,
+            ringRy = crownRy,
+            trunkWaistX = centerX,
+            trunkWaistY = (trunkTopY + trunkBottomY) * 0.5f,
+            trunkTopY = trunkTopY,
+            trunkBottomY = trunkBottomY,
+            trunkTopW = topW,
+            trunkBottomW = bottomW,
+        )
+        val displayAncestors = trunkChain.dropLast(1).reversed().map { shortArabicLeafName(it.name) }
+
+        return TreeLayout(
+            treeId = tree.id,
+            rootId = trunkChain.first().id,
+            style = tree.style,
+            trunkAncestors = displayAncestors,
+            trunkPersonIds = trunkChain.map { it.id },
+            trunkGeometry = trunkGeometry,
+            cards = cards,
+            limbs = limbs,
+            links = links,
+            marriages = emptyList(),
+            unionDots = emptyList(),
+            bounds = Bounds(0f, 0f, posterW, posterH),
+            generationCount = maxRow + 1,
+            levels = cards.associate { it.person.id to it.level },
+            leafIds = leafIds,
+            maxLevel = maxRow,
+            crownX = centerX,
+            crownY = trunkTopY,
+            canopyRadius = (crownRx + crownRy) * 0.5f,
+            canopyRadiusX = crownRx,
+            canopyRadiusY = crownRy,
+            canopyCenterY = crownMidY,
+            posterBounds = Bounds(0f, 0f, posterW, posterH),
+            spec = spec,
+        )
+    }
+
+    // ------------------------------------------------------------------
+    // Organic candelabra crown, revision 3
+    // ------------------------------------------------------------------
+
+    private fun buildOrganicV3(
+        tree: FamilyTree,
+        trunkChain: List<Person>,
+        forest: Forest,
+    ): TreeLayout {
+        val n = tree.persons.size
+        val maxRow = forest.maxRow
+        val trunkCount = forest.spine.size
+
+        val s = sqrt(230f / n.coerceAtLeast(1).toFloat()).coerceIn(0.54f, 0.94f)
+        val cardW = 74f * s
+        val cardH = 98f * s
+        val hGap = max(8f, cardW * 0.20f)
+        val siblingGap = maxOf(18f, cardW * 0.46f, cardH * 0.17f)
+        val tiltPad = cardH * 0.05f
+        val rowStep = cardH * 1.58f
+        val laneGap = siblingGap * 1.15f
+
+        fun groupWidth(node: TNode): Float {
+            val slots = 1 + node.companions.size
+            return slots * cardW + (slots - 1) * hGap + 2f * tiltPad
+        }
+
+        // 1. Root-subtree lanes: every direct branch off a trunk ancestor.
+        val lanes = ArrayList<CrownLane>()
+        forest.spine.forEach { sp ->
+            sp.children.filter { !it.spine }.forEach { root ->
+                val nodes = ArrayList<TNode>()
+                fun collect(node: TNode) {
+                    node.dfsIndex = nodes.size
+                    nodes += node
+                    node.children.forEach { collect(it) }
+                }
+                collect(root)
+                val lane = CrownLane(root, nodes)
+                lane.minRow = root.row
+                lane.maxRow = nodes.maxOf { it.row }
+                lane.cardCount = nodes.sumOf { 1 + it.companions.size }
+                val buckets = Array(lane.maxRow + 1) { ArrayList<TNode>() }
+                nodes.forEach { node ->
+                    node.role = when {
+                        node.children.isEmpty() -> LeafRole.TERMINAL_LEAF
+                        node.parent?.spine == true || node.parent == null -> LeafRole.ORIGIN_MAJOR
+                        else -> LeafRole.ORIGIN_BRANCH
+                    }
+                    node.w = cardW
+                    node.h = cardH
+                    node.tiltPad = tiltPad
+                    node.spouseWs = FloatArray(node.companions.size) { cardW }
+                    node.spouseHs = FloatArray(node.companions.size) { cardH }
+                    node.groupW = groupWidth(node)
+                    buckets[node.row].add(node)
+                }
+                lane.rows = buckets.map { it.toList() }
+                val widths = FloatArray(lane.maxRow + 1)
+                var widest = 0f
+                for (r in lane.minRow..lane.maxRow) {
+                    if (r !in lane.rows.indices) continue
+                    val list = lane.rows[r]
+                    if (list.isEmpty()) continue
+                    var w = 0f
+                    list.forEachIndexed { i, node ->
+                        if (i > 0) w += siblingGap
+                        w += node.groupW
+                    }
+                    widths[r] = w
+                    if (w > widest) widest = w
+                }
+                lane.rowWidths = widths
+                lane.width = widest
+                lanes += lane
+            }
+        }
+
+        if (lanes.isEmpty()) {
+            // No descendant branches: still render the trunk + medallion cleanly.
+            val posterW = 1500f
+            val centerX = posterW * 0.5f
+            val topPad = TOP_HEADER_CLEARANCE
+            val topW = 112f
+            val bottomW = 210f
+            val medallionR = 60f
+            val reserve = 0.94f * bottomW + 70f
+            val trunkFrac = 0.27f
+            val topPlaqueCy = topPad + cardH * 4f
+            val trunkTopY = topPlaqueCy - medallionR * 0.92f
+            val posterH = (trunkTopY + reserve) / (1f - trunkFrac)
+            val bottomY = posterH - reserve
+            val plaque = TrunkPlaque(
+                person = forest.spine.last().person,
+                indexFromBottom = 0,
+                totalCount = 1,
+                cx = centerX,
+                cy = topPlaqueCy,
+                width = 2f * medallionR,
+                height = 2f * medallionR,
+                trunkWidthAtY = topW,
+                isTopTrunk = true,
+            )
+            val trunk = TrunkGeometry(
+                centerX = centerX,
+                topY = trunkTopY,
+                bottomY = bottomY,
+                rootBaseY = bottomY + 0.55f * bottomW,
+                topWidth = topW,
+                bottomWidth = bottomW,
+                hasLowerSideBranches = false,
+                plaques = listOf(plaque),
+            )
+            val cards = ArrayList<PersonCard>()
+            forest.spine.forEach { sp ->
+                val isTop = sp.row == forest.spine.lastIndex
+                val p = if (isTop) plaque else TrunkPlaque(
+                    person = sp.person,
+                    indexFromBottom = sp.row,
+                    totalCount = trunkCount,
+                    cx = centerX,
+                    cy = topPlaqueCy + medallionR * 2.4f + (trunkCount - 2 - sp.row) * cardH * 1.4f,
+                    width = 160f,
+                    height = 48f,
+                    trunkWidthAtY = topW,
+                    isTopTrunk = false,
+                )
+                cards += PersonCard(
+                    person = sp.person,
+                    x = p.cx - p.width * 0.5f,
+                    y = p.cy - p.height * 0.5f,
+                    width = p.width,
+                    height = p.height,
+                    isSpouse = false,
+                    level = sp.row,
+                    tiltAngle = 0f,
+                    role = LeafRole.TRUNK_FOUNDER,
+                    stemX = p.cx,
+                    stemY = p.cy,
+                    leafScale = s,
+                )
+            }
+            val baseSpec = PosterSpec.forStyle(tree.style)
+            val spec = baseSpec.copy(
+                width = posterW,
+                height = posterH,
+                canopyCx = centerX,
+                canopyCy = topPlaqueCy - 200f,
+                canopyRx = 400f,
+                canopyRy = 300f,
+                crownY = trunkTopY,
+                ringOriginY = trunkTopY,
+                ringRx = 400f,
+                ringRy = 300f,
+                trunkWaistX = centerX,
+                trunkWaistY = (trunkTopY + bottomY) * 0.5f,
+                trunkTopY = trunkTopY,
+                trunkBottomY = bottomY,
+                trunkTopW = topW,
+                trunkBottomW = bottomW,
+            )
+            return TreeLayout(
+                treeId = tree.id,
+                rootId = trunkChain.first().id,
+                style = tree.style,
+                trunkAncestors = trunkChain.dropLast(1).reversed().map { shortArabicLeafName(it.name) },
+                trunkPersonIds = trunkChain.map { it.id },
+                trunkGeometry = trunk.copy(plaques = listOf(plaque) + forest.spine.dropLast(1).mapIndexed { i, sp ->
+                    TrunkPlaque(
+                        person = sp.person,
+                        indexFromBottom = i,
+                        totalCount = trunkCount,
+                        cx = centerX,
+                        cy = topPlaqueCy + medallionR * 2.4f + (trunkCount - 2 - i) * cardH * 1.4f,
+                        width = 160f,
+                        height = 48f,
+                        trunkWidthAtY = topW,
+                        isTopTrunk = false,
+                    )
+                }.sortedBy { it.indexFromBottom }),
+                cards = cards,
+                limbs = emptyList(),
+                links = emptyList(),
+                marriages = emptyList(),
+                unionDots = emptyList(),
+                bounds = Bounds(0f, 0f, posterW, posterH),
+                generationCount = maxRow + 1,
+                levels = cards.associate { it.person.id to it.level },
+                leafIds = emptySet(),
+                maxLevel = maxRow,
+                crownX = centerX,
+                crownY = trunkTopY,
+                canopyRadius = 350f,
+                canopyRadiusX = 400f,
+                canopyRadiusY = 300f,
+                canopyCenterY = topPlaqueCy - 200f,
+                posterBounds = Bounds(0f, 0f, posterW, posterH),
+                spec = spec,
+            )
+        }
+
+        // 2. Split whole root subtrees between the two canopy halves, balancing both
+        //    the card count and the lane width.
+        val leftLanes = ArrayList<CrownLane>()
+        val rightLanes = ArrayList<CrownLane>()
+        var centeredLane: CrownLane? = null
+        if (lanes.size == 1) {
+            centeredLane = lanes[0]
+            centeredLane.side = 0
+        } else {
+            val sorted = lanes.sortedWith(
+                compareByDescending<CrownLane> { it.cardCount }
+                    .thenByDescending { it.width }
+                    .thenBy { it.root.person.id },
+            )
+            var lc = 0
+            var rc = 0
+            var lw = 0f
+            var rw = 0f
+            val totalCards = lanes.sumOf { it.cardCount }.coerceAtLeast(1)
+            val totalWidth = lanes.fold(0f) { acc, l -> acc + l.width }.coerceAtLeast(1f)
+            var flip = false
+            sorted.forEach { lane ->
+                fun cost(goLeft: Boolean): Float {
+                    val nlc = lc + if (goLeft) lane.cardCount else 0
+                    val nrc = rc + if (goLeft) 0 else lane.cardCount
+                    val nlw = lw + if (goLeft) lane.width else 0f
+                    val nrw = rw + if (goLeft) 0f else lane.width
+                    val cd = abs(nlc - nrc).toFloat() / totalCards
+                    val wd = abs(nlw - nrw) / totalWidth
+                    return cd + 0.8f * wd
+                }
+                val cl = cost(true)
+                val cr = cost(false)
+                val goLeft = when {
+                    abs(cl - cr) < 1e-4f -> flip
+                    else -> cl < cr
+                }
+                flip = !flip
+                if (goLeft) {
+                    lane.side = -1
+                    leftLanes += lane
+                    lc += lane.cardCount
+                    lw += lane.width
+                } else {
+                    lane.side = 1
+                    rightLanes += lane
+                    rc += lane.cardCount
+                    rw += lane.width
+                }
+            }
+            leftLanes.sortWith(
+                compareByDescending<CrownLane> { it.width }
+                    .thenByDescending { it.cardCount }
+                    .thenBy { it.root.person.id },
+            )
+            rightLanes.sortWith(
+                compareByDescending<CrownLane> { it.width }
+                    .thenByDescending { it.cardCount }
+                    .thenBy { it.root.person.id },
+            )
+        }
+
+        // 3. Pack lanes beside the trunk axis. The trunk axis is x = 0 here.
+        val trunkAxisGap = siblingGap * 1.35f
+        var lCursor = -trunkAxisGap * 0.5f
+        leftLanes.forEach { lane ->
+            lCursor -= lane.width
+            lane.left = lCursor
+            lCursor -= laneGap
+        }
+        var rCursor = trunkAxisGap * 0.5f
+        rightLanes.forEach { lane ->
+            lane.left = rCursor
+            rCursor += lane.width + laneGap
+        }
+        centeredLane?.let { lane ->
+            lane.left = -lane.width * 0.5f
+        }
+
+        var minRel = Float.POSITIVE_INFINITY
+        var maxRel = Float.NEGATIVE_INFINITY
+        lanes.forEach { lane ->
+            minRel = min(minRel, lane.left)
+            maxRel = max(maxRel, lane.left + lane.width)
+        }
+        val halfExtent = max(abs(minRel), abs(maxRel)).coerceAtLeast(1f).let { it + cardW * 0.12f }
+        val posterW = max(1500f, 2f * halfExtent / 0.88f)
+        val centerX = posterW * 0.5f
+
+        // 4. Size the trunk before placing the first canopy row above the medallion.
+        val topPad = max(TOP_HEADER_CLEARANCE, posterW * 0.115f)
+        val topW = max(108f, posterW * 0.075f)
+        val bottomW = max(200f, posterW * 0.14f)
+        val medallionR = max(60f, bottomW * 0.28f)
+        val bottomReserve = 0.94f * bottomW + 78f
+        val trunkFrac = 0.275f
+
+        fun rowStemY(row: Int): Float = topPad + cardH + (maxRow - row) * rowStep
+
+        val row1Stem = rowStemY(1)
+        val boughBand = cardH * 1.28f
+        val topPlaqueCy = row1Stem + medallionR + boughBand
+        val trunkTopY = topPlaqueCy - medallionR * 0.92f
+        var posterH = (trunkTopY + bottomReserve) / (1f - trunkFrac)
+        posterH = max(posterH, posterW * 1.16f)
+        val bottomY = posterH - bottomReserve
+
+        fun trunkWidthAt(y: Float): Float {
+            val span = (bottomY - trunkTopY).coerceAtLeast(1f)
+            val t = ((bottomY - y) / span).coerceIn(0f, 1f)
+            return bottomW + (topW - bottomW) * t
+        }
+
+        // 5. Place every node inside its lane row by row. Rows are centered in the lane
+        //    and ordered by DFS preorder, which keeps parent/child limb bundles planar.
+        lanes.forEach { lane ->
+            for (row in lane.minRow..lane.maxRow) {
+                if (row !in lane.rows.indices) continue
+                val list = lane.rows[row]
+                if (list.isEmpty()) continue
+                val rowW = lane.rowWidths[row]
+                var cursor = lane.left + (lane.width - rowW) * 0.5f
+                list.forEach { node ->
+                    val slots = 1 + node.companions.size
+                    val gw = node.groupW
+                    val groupCenter = cursor + gw * 0.5f
+                    val sign: Float = when {
+                        lane.side != 0 -> lane.side.toFloat()
+                        groupCenter < -0.01f -> -1f
+                        groupCenter > 0.01f -> 1f
+                        else -> if ((node.person.id.hashCode() and 1) == 0) 1f else -1f
+                    }
+                    node.sideSign = sign
+                    val personRel: Float
+                    val compRel = FloatArray(node.companions.size)
+                    if (sign > 0f) {
+                        personRel = cursor + tiltPad + cardW * 0.5f
+                        var c = cursor + tiltPad + cardW + hGap + cardW * 0.5f
+                        node.companions.forEachIndexed { k, _ ->
+                            compRel[k] = c
+                            c += cardW + hGap
+                        }
+                    } else {
+                        val baseC = cursor + gw - tiltPad - cardW * 0.5f
+                        personRel = baseC
+                        var c = cursor + gw - tiltPad - cardW - hGap - cardW * 0.5f
+                        node.companions.forEachIndexed { k, _ ->
+                            compRel[k] = c
+                            c -= cardW + hGap
+                        }
+                    }
+                    node.relX = personRel
+                    node.personCx = centerX + personRel
+                    node.companionCx = FloatArray(slots - 1) { centerX + compRel[it] }
+                    node.baseY = rowStemY(row)
+                    cursor += gw + siblingGap
+                }
+            }
+        }
+
+        // 6. Organic dome: outer columns rise less than the centre, weighted by depth so
+        //    the lower fork near the trunk stays untouched while the crown top arches.
+        val domeAmp = rowStep * 3.0f
+        val widestLane = lanes.maxOfOrNull { it.width } ?: 1f
+        val edgeNorm = max(halfExtent, widestLane * 0.5f).coerceAtLeast(1f)
+        val nodesByRow = Array(maxRow + 1) { ArrayList<TNode>() }
+        lanes.forEach { lane -> lane.nodes.forEach { nodesByRow[it.row].add(it) } }
+        val maxDroopStep = rowStep - cardH - 5f * s
+        for (row in 1..maxRow) {
+            nodesByRow[row].forEach { node ->
+                val u = (abs(node.relX) / edgeNorm).coerceIn(0f, 1f)
+                val gFrac = (row.toFloat() / maxRow.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+                val ideal = domeAmp * u.pow(1.6f) * gFrac.pow(1.5f)
+                val parent = node.parent
+                val cap = if (parent != null && !parent.spine) {
+                    parent.droop + maxDroopStep.coerceAtLeast(0f)
+                } else {
+                    cardH * 0.35f
+                }
+                node.droop = min(ideal, cap)
+                node.baseY += node.droop
+            }
+        }
+
+        // 7. Outward leaf tilts with deterministic jitter.
+        fun hashJitter(id: String, spread: Float): Float {
+            val h = id.hashCode()
+            return (((h % 101) + 101) % 101 / 100f - 0.5f) * spread
+        }
+        lanes.forEach { lane ->
+            lane.nodes.forEach { node ->
+                val u = (abs(node.relX) / edgeNorm).coerceIn(0f, 1f)
+                val mag = 0.10f + 0.13f * u + hashJitter(node.person.id, 0.08f)
+                node.tiltRad = (node.sideSign * mag).coerceIn(-0.30f, 0.30f)
+            }
+        }
+
+        // 8. Trunk plaque stack (medallion on top, oldest ancestor at the bottom).
+        val lowerCount = (trunkCount - 1).coerceAtLeast(0)
+        val plaqueH = max(36f, min(cardH * 1.02f, 58f * max(1f, s / 0.62f)))
+        val plaqueFont = min(plaqueH * 0.56f, 24f * (bottomW / 188f).coerceIn(1f, 3.2f))
+        val stackGap = max(16f, medallionR * 0.20f)
+        val plaqueCy = FloatArray(trunkCount)
+        if (trunkCount > 0) {
+            plaqueCy[trunkCount - 1] = topPlaqueCy
+            if (lowerCount == 1) {
+                val topLower = topPlaqueCy + medallionR + stackGap + plaqueH * 0.5f
+                val bottomLimit = bottomY - bottomW * 0.16f
+                plaqueCy[0] = min(topLower + (bottomLimit - topLower) * 0.35f, bottomLimit - plaqueH * 0.5f)
+            } else if (lowerCount > 1) {
+                val topLower = topPlaqueCy + medallionR + stackGap + plaqueH * 0.5f
+                val bottomLimit = bottomY - bottomW * 0.16f - plaqueH * 0.5f
+                val spacing = ((bottomLimit - topLower) / (lowerCount - 1)).coerceAtLeast(plaqueH * 1.25f)
+                for (idx in lowerCount - 1 downTo 0) {
+                    plaqueCy[idx] = topLower + (lowerCount - 1 - idx) * spacing
+                }
+            }
+        }
+
+        val plaques = forest.spine.mapIndexed { idx, node ->
+            val cy = plaqueCy[idx]
+            val isTop = idx == trunkCount - 1
+            val tw = trunkWidthAt(cy)
+            val label = shortArabicLeafName(node.person.name)
+            val pw = if (isTop) {
+                2f * medallionR
+            } else {
+                (TreeLayoutEngine.estimateArabicTextWidth(label, plaqueFont) + 30f * (bottomW / 188f).coerceIn(1f, 3f))
+                    .coerceIn(58f, (tw * 0.72f).coerceAtLeast(70f))
+            }
+            val ph = if (isTop) 2f * medallionR else plaqueH
+            TrunkPlaque(
+                person = node.person,
+                indexFromBottom = idx,
+                totalCount = trunkCount,
+                cx = centerX,
+                cy = cy,
+                width = pw,
+                height = ph,
+                trunkWidthAtY = tw,
+                isTopTrunk = isTop,
+            )
+        }
+
+        val trunkGeometry = TrunkGeometry(
+            centerX = centerX,
+            topY = trunkTopY,
+            bottomY = bottomY,
+            rootBaseY = bottomY + 0.55f * bottomW,
+            topWidth = topW,
+            bottomWidth = bottomW,
+            hasLowerSideBranches = trunkCount > 1,
+            plaques = plaques,
+        )
+
+        val cards = ArrayList<PersonCard>(n)
+        val limbs = ArrayList<OakLimb>()
+        val links = ArrayList<TreeLink>()
+        val leafIds = HashSet<String>()
+
+        // 9. Trunk ancestor cards.
+        forest.spine.forEachIndexed { idx, node ->
+            val plaque = plaques[idx]
+            cards += PersonCard(
+                person = node.person,
+                x = plaque.cx - plaque.width * 0.5f,
+                y = plaque.cy - plaque.height * 0.5f,
+                width = plaque.width,
+                height = plaque.height,
+                isSpouse = false,
+                level = node.row,
+                tiltAngle = 0f,
+                role = LeafRole.TRUNK_FOUNDER,
+                stemX = plaque.cx,
+                stemY = plaque.cy,
+                leafScale = s,
+            )
+            leafIds += node.person.id
+        }
+
+        // 10. Trunk companions beside their ancestor's plaque.
+        forest.spine.forEachIndexed { idx, node ->
+            val plaque = plaques[idx]
+            val isTop = idx == trunkCount - 1
+            val tw = trunkWidthAt(plaque.cy)
+            val baseExtent = if (isTop) max(medallionR, tw * 0.5f) else tw * 0.5f
+            val stemY = if (isTop) plaque.cy + medallionR * 0.72f else plaque.cy
+            node.companions.forEachIndexed { k, spouse ->
+                val side = if (k % 2 == 0) 1f else -1f
+                val tier = k / 2
+                val stemX = centerX + side * (
+                    baseExtent + 0.22f * cardW + cardW * 0.5f + tier * (cardW + hGap + 8f * s)
+                    )
+                val jitter = hashJitter(spouse.id, 0.05f)
+                val tilt = (side * (0.10f + 0.03f * tier) + jitter).coerceIn(-0.28f, 0.28f)
+                cards += PersonCard(
+                    person = spouse,
+                    x = stemX - cardW * 0.5f,
+                    y = stemY - cardH,
+                    width = cardW,
+                    height = cardH,
+                    isSpouse = true,
+                    level = node.row,
+                    tiltAngle = tilt,
+                    role = LeafRole.COMPANION_SPOUSE,
+                    stemX = stemX,
+                    stemY = stemY,
+                    leafScale = s,
+                )
+                val trunkHalfHere = trunkWidthAt(stemY) * 0.5f
+                val startX = if (isTop) {
+                    centerX + side * medallionR * 0.72f
+                } else {
+                    centerX + side * trunkHalfHere * 0.92f
+                }
+                val twigY = stemY + 2.2f * s
+                val twigW0 = max(2.2f, 4.8f * s)
+                val twigW1 = max(1.4f, 2.2f * s)
+                limbs += OakLimb(
+                    waypoints = listOf(
+                        BranchWaypoint(startX, twigY, twigW0),
+                        BranchWaypoint(stemX, stemY + 0.5f, twigW1),
+                    ),
+                    startDirX = side,
+                    startDirY = 0f,
+                    endDirX = side,
+                    endDirY = 0f,
+                    flare = 1.15f,
+                    softRoot = true,
+                    tension0 = 0.22f,
+                    tension1 = 0.22f,
+                    parentId = node.person.id,
+                    childId = spouse.id,
+                )
+                links += TreeLink(
+                    x1 = startX,
+                    y1 = twigY,
+                    x2 = stemX,
+                    y2 = stemY,
+                    startLevel = node.row,
+                    targetLevel = node.row,
+                    isLeafLink = true,
+                    parentId = node.person.id,
+                    childId = spouse.id,
+                )
+            }
+        }
+
+        // 11. Canopy cards.
+        lanes.forEach { lane ->
+            lane.nodes.forEach { node ->
+                val cx = node.personCx
+                cards += PersonCard(
+                    person = node.person,
+                    x = cx - cardW * 0.5f,
+                    y = node.baseY - cardH,
+                    width = cardW,
+                    height = cardH,
+                    isSpouse = false,
+                    level = node.row,
+                    tiltAngle = node.tiltRad,
+                    role = node.role,
+                    stemX = cx,
+                    stemY = node.baseY,
+                    leafScale = s,
+                )
+                if (node.children.isEmpty()) leafIds += node.person.id
+                node.companions.forEachIndexed { k, spouse ->
+                    val scx = node.companionCx[k]
+                    val mag = 0.11f + 0.13f * (abs(scx - centerX) / edgeNorm).coerceIn(0f, 1f) +
+                        hashJitter(spouse.id, 0.09f)
+                    val tilt = (node.sideSign * mag).coerceIn(-0.32f, 0.32f)
+                    cards += PersonCard(
+                        person = spouse,
+                        x = scx - cardW * 0.5f,
+                        y = node.baseY - cardH,
+                        width = cardW,
+                        height = cardH,
+                        isSpouse = true,
+                        level = node.row,
+                        tiltAngle = tilt,
+                        role = LeafRole.COMPANION_SPOUSE,
+                        stemX = scx,
+                        stemY = node.baseY,
+                        leafScale = s,
+                    )
+                }
+            }
+        }
+
+        // 12. Parent -> child limbs inside each lane's empty inter-row bands.
+        val minLimbW = 1.5f
+        lanes.forEach { lane ->
+            lane.nodes.forEach { parent ->
+                if (parent.children.isEmpty()) return@forEach
+                val (exitX, exitY) = TreeLayoutEngine.crownExit(
+                    parent.personCx,
+                    parent.baseY,
+                    Math.toDegrees(parent.tiltRad.toDouble()).toFloat(),
+                    cardH,
+                )
+                val leadY = parent.baseY - cardH - 3f * s
+                parent.children.forEach { child ->
+                    val childX = child.personCx
+                    val childY = child.baseY
+                    val gap = leadY - childY
+                    if (gap <= 0.5f) return@forEach
+                    val chord = hypot(childX - exitX, childY - leadY).coerceAtLeast(1f)
+                    val control = min(0.54f * gap, chord * 0.86f)
+                    val tension = (control / chord).coerceIn(0.001f, 0.86f)
+                    val w0 = ((5.2f + 1.32f * sqrt(child.subtreeCount.toFloat())) * s)
+                        .coerceIn(2.7f * s, cardW * 0.52f)
+                    val w1 = if (child.children.isEmpty()) max(minLimbW, 2.1f * s) else max(2.4f * s, w0 * 0.58f)
+                    limbs += OakLimb(
+                        waypoints = listOf(
+                            BranchWaypoint(exitX, exitY, w0),
+                            BranchWaypoint(childX, childY, w1),
+                        ),
+                        startDirX = 0f,
+                        startDirY = -1f,
+                        endDirX = 0f,
+                        endDirY = -1f,
+                        flare = 1.38f,
+                        softRoot = false,
+                        tension0 = tension,
+                        tension1 = tension,
+                        parentId = parent.person.id,
+                        childId = child.person.id,
+                        leadY = leadY,
+                    )
+                    links += TreeLink(
+                        x1 = exitX,
+                        y1 = exitY,
+                        x2 = childX,
+                        y2 = childY,
+                        startLevel = parent.row,
+                        targetLevel = child.row,
+                        isLeafLink = child.children.isEmpty(),
+                        parentId = parent.person.id,
+                        childId = child.person.id,
+                    )
+                }
+            }
+        }
+
+        // 13. Root boughs from behind the medallion to each lane's root card.
+        lanes.forEach { lane ->
+            val root = lane.root
+            val parentSpine = root.parent ?: forest.top
+            val sideSgn = when {
+                root.personCx < centerX - 0.5f -> -1f
+                root.personCx > centerX + 0.5f -> 1f
+                else -> lane.side.toFloat().let { if (it == 0f) (if ((root.person.id.hashCode() and 1) == 0) 1f else -1f) else it }
+            }
+            val startX = centerX + sideSgn * topW * 0.07f
+            val startY = topPlaqueCy + medallionR * 0.10f
+            val endX = root.personCx
+            val endY = root.baseY
+            val dyUp = startY - endY
+            val dx = endX - startX
+            if (dyUp <= 2f) return@forEach
+            if (root.row <= 1) {
+                val chord = hypot(dx, dyUp).coerceAtLeast(1f)
+                val sdx = sideSgn
+                val sdy = -0.16f
+                val sl = hypot(sdx, sdy)
+                val sdxN = sdx / sl
+                val sdyN = sdy / sl
+                val edxN = sideSgn * 0.10f
+                val edyN = -0.995f
+                val el = hypot(edxN, edyN)
+                val edx = edxN / el
+                val edy = edyN / el
+                val t0 = min(0.40f, 0.86f * dyUp / (abs(sdyN) * chord).coerceAtLeast(1e-3f))
+                val t1 = min(0.42f, 0.86f * dyUp / (abs(edy) * chord).coerceAtLeast(1e-3f))
+                val w0 = ((7.5f + 1.65f * sqrt(root.subtreeCount.toFloat())) * s)
+                    .coerceIn(4.5f * s, cardW * 0.60f)
+                val w1 = max(2.2f * s, w0 * 0.34f)
+                limbs += OakLimb(
+                    waypoints = listOf(
+                        BranchWaypoint(startX, startY, w0),
+                        BranchWaypoint(endX, endY, w1),
+                    ),
+                    startDirX = sdxN,
+                    startDirY = sdyN,
+                    endDirX = edx,
+                    endDirY = edy,
+                    flare = 1.40f,
+                    softRoot = true,
+                    tension0 = t0,
+                    tension1 = t1,
+                    parentId = parentSpine.person.id,
+                    childId = root.person.id,
+                )
+                links += TreeLink(
+                    x1 = startX,
+                    y1 = startY,
+                    x2 = endX,
+                    y2 = endY,
+                    startLevel = parentSpine.row,
+                    targetLevel = root.row,
+                    isLeafLink = root.children.isEmpty(),
+                    parentId = parentSpine.person.id,
+                    childId = root.person.id,
+                )
+            } else {
+                // Multi-ancestor trunks: travel in the empty band just below the first
+                // canopy row, then rise inside this lane's own (empty) lower column.
+                val routeY = row1Stem + cardH * 0.22f
+                val bendX = endX.coerceIn(lane.left + cardW * 0.4f, lane.left + lane.width - cardW * 0.4f)
+                val w0 = ((7.5f + 1.65f * sqrt(root.subtreeCount.toFloat())) * s)
+                    .coerceIn(4.5f * s, cardW * 0.60f)
+                val midW = max(2.8f * s, w0 * 0.46f)
+                // Horizontal bough segment in the empty band under row 1.
+                val chordA = hypot(bendX - startX, startY - routeY).coerceAtLeast(1f)
+                val tA = min(0.45f, 0.85f * (startY - routeY).coerceAtLeast(1f) / chordA)
+                limbs += OakLimb(
+                    waypoints = listOf(
+                        BranchWaypoint(startX, startY, w0),
+                        BranchWaypoint(bendX, routeY, midW),
+                    ),
+                    startDirX = sideSgn,
+                    startDirY = -0.25f,
+                    endDirX = sideSgn,
+                    endDirY = 0f,
+                    flare = 1.32f,
+                    softRoot = true,
+                    tension0 = tA,
+                    tension1 = tA * 0.6f,
+                    parentId = parentSpine.person.id,
+                    childId = root.person.id,
+                )
+                // Vertical rise inside the lane's private column up to the root card.
+                val rise = routeY - endY
+                if (rise > 2f) {
+                    limbs += OakLimb(
+                        waypoints = listOf(
+                            BranchWaypoint(bendX, routeY, midW),
+                            BranchWaypoint(endX, endY, max(1.8f * s, midW * 0.6f)),
+                        ),
+                        startDirX = 0f,
+                        startDirY = -1f,
+                        endDirX = 0f,
+                        endDirY = -1f,
+                        flare = 1.2f,
+                        softRoot = false,
+                        tension0 = 0.35f,
+                        tension1 = 0.35f,
+                        parentId = parentSpine.person.id,
+                        childId = root.person.id,
+                    )
+                }
+                links += TreeLink(
+                    x1 = startX,
+                    y1 = startY,
+                    x2 = endX,
+                    y2 = endY,
+                    startLevel = parentSpine.row,
+                    targetLevel = root.row,
+                    isLeafLink = root.children.isEmpty(),
+                    parentId = parentSpine.person.id,
+                    childId = root.person.id,
+                )
+            }
+        }
+
+        // 14. Poster metadata.
+        val canopyCards = cards.filter { it.role != LeafRole.TRUNK_FOUNDER }
+        val canopyTopY = canopyCards.minOfOrNull { it.y } ?: topPad
+        val canopyBottomY = canopyCards.maxOfOrNull { it.y + it.height } ?: topPlaqueCy
+        val crownMidY = (canopyTopY + canopyBottomY) * 0.5f
+        val crownRx = (halfExtent + cardW * 0.4f).coerceAtLeast(120f)
+        val crownRy = ((canopyBottomY - canopyTopY) * 0.5f + cardH).coerceAtLeast(120f)
+        val baseSpec = PosterSpec.forStyle(tree.style)
+        val spec = baseSpec.copy(
+            width = posterW,
+            height = posterH,
+            canopyCx = centerX,
+            canopyCy = crownMidY,
+            canopyRx = crownRx,
+            canopyRy = crownRy,
+            crownY = trunkTopY,
+            ringOriginY = trunkTopY,
+            ringRx = crownRx,
+            ringRy = crownRy,
+            trunkWaistX = centerX,
+            trunkWaistY = (trunkTopY + bottomY) * 0.5f,
+            trunkTopY = trunkTopY,
+            trunkBottomY = bottomY,
+            trunkTopW = topW,
+            trunkBottomW = bottomW,
+        )
+        val displayAncestors = trunkChain.dropLast(1).reversed().map { shortArabicLeafName(it.name) }
+
+        return TreeLayout(
+            treeId = tree.id,
+            rootId = trunkChain.first().id,
+            style = tree.style,
+            trunkAncestors = displayAncestors,
+            trunkPersonIds = trunkChain.map { it.id },
+            trunkGeometry = trunkGeometry,
+            cards = cards,
+            limbs = limbs,
+            links = links,
+            marriages = emptyList(),
+            unionDots = emptyList(),
+            bounds = Bounds(0f, 0f, posterW, posterH),
+            generationCount = maxRow + 1,
+            levels = cards.associate { it.person.id to it.level },
+            leafIds = leafIds,
+            maxLevel = maxRow,
+            crownX = centerX,
+            crownY = trunkTopY,
+            canopyRadius = (crownRx + crownRy) * 0.5f,
+            canopyRadiusX = crownRx,
+            canopyRadiusY = crownRy,
+            canopyCenterY = crownMidY,
+            posterBounds = Bounds(0f, 0f, posterW, posterH),
+            spec = spec,
+        )
+    }
+
+    // ------------------------------------------------------------------
+    // Organic candelabra crown (previous revision, kept for reference)
+    // ------------------------------------------------------------------
+
+    private fun buildOrganicV2(
+        tree: FamilyTree,
+        trunkChain: List<Person>,
+        forest: Forest,
+    ): TreeLayout {
+        val n = tree.persons.size
+        val maxRow = forest.maxRow
+        val trunkCount = forest.spine.size
+
+        val cardWUnit = 74f
+        val cardHUnit = 98f
+        val hGapUnit = 14f
+        val tiltPadUnit = 6f
+        val childGapUnit = 12f
+        val rootGapUnit = 28f
+
+        val roots = ArrayList<TNode>()
+        forest.spine.forEach { sp ->
+            sp.children.filter { !it.spine }.forEach { roots += it }
+        }
+
+        fun measureNode(node: TNode) {
+            var count = 1 + node.companions.size
+            var span = 0
+            node.children.forEach { child ->
+                measureNode(child)
+                count += child.subtreeCount
+                span = max(span, child.depthSpan + 1)
+            }
+            node.subtreeCount = count
+            node.depthSpan = span
+        }
+        roots.forEach { measureNode(it) }
+
+        fun unitGroup(node: TNode): Float {
+            val slots = 1 + node.companions.size
+            return slots * cardWUnit + (slots - 1) * hGapUnit + 2f * tiltPadUnit
+        }
+
+        fun measureLane(node: TNode): Float {
+            val own = unitGroup(node)
+            val kids = if (node.children.isEmpty()) {
+                0f
+            } else {
+                node.children.fold(0f) { acc, ch -> acc + measureLane(ch) } +
+                    childGapUnit * (node.children.size - 1)
+            }
+            node.laneUnitW = max(own, kids)
+            return node.laneUnitW
+        }
+        roots.forEach { measureLane(it) }
+
+        val totalUnit = roots.fold(0f) { acc, r -> acc + r.laneUnitW } +
+            rootGapUnit * max(0, roots.size - 1)
+        val s0 = (64f / n.coerceAtLeast(1).toFloat()).pow(0.15f).coerceIn(0.34f, 0.94f)
+        val s = if (totalUnit > 0f) {
+            min(s0, 4200f * 0.91f / totalUnit).coerceAtLeast(0.30f)
+        } else {
+            s0
+        }
+        val cardW = cardWUnit * s
+        val cardH = cardHUnit * s
+        val hGap = hGapUnit * s
+        val tiltPad = tiltPadUnit * s
+        val childGap = childGapUnit * s
+        val rootGap = rootGapUnit * s
+        val slotStep = cardW + hGap
+
+        // Split whole subtrees between the two canopy halves, balancing card counts.
+        val leftRoots = ArrayList<TNode>()
+        val rightRoots = ArrayList<TNode>()
+        val singleRoot = roots.size == 1
+        if (singleRoot) {
+            val r = roots[0]
+            r.laneWidth = r.laneUnitW * s
+            r.laneLeft = -r.laneWidth * 0.5f
+            r.laneCenter = 0f
+        } else if (roots.size > 1) {
+            val sorted = roots.sortedWith(
+                compareByDescending<TNode> { it.subtreeCount }
+                    .thenByDescending { it.depthSpan }
+                    .thenBy { it.person.id },
+            )
+            var lc = 0
+            var rc = 0
+            var lw = 0f
+            var rw = 0f
+            val totalCount = roots.sumOf { it.subtreeCount }.coerceAtLeast(1)
+            var flip = false
+            sorted.forEach { node ->
+                fun cost(goLeft: Boolean): Float {
+                    val nlc = lc + if (goLeft) node.subtreeCount else 0
+                    val nrc = rc + if (goLeft) 0 else node.subtreeCount
+                    val nlw = lw + if (goLeft) node.laneUnitW else 0f
+                    val nrw = rw + if (goLeft) 0f else node.laneUnitW
+                    val cd = abs(nlc - nrc).toFloat() / totalCount
+                    val wd = abs(nlw - nrw) / totalUnit.coerceAtLeast(1f)
+                    return cd + 0.45f * wd
+                }
+                val cLeft = cost(true)
+                val cRight = cost(false)
+                val goLeft = when {
+                    abs(cLeft - cRight) < 1e-4f -> flip
+                    else -> cLeft < cRight
+                }
+                flip = !flip
+                if (goLeft) {
+                    leftRoots += node
+                    lc += node.subtreeCount
+                    lw += node.laneUnitW
+                } else {
+                    rightRoots += node
+                    rc += node.subtreeCount
+                    rw += node.laneUnitW
+                }
+            }
+            val order = compareByDescending<TNode> { it.depthSpan }
+                .thenByDescending { it.subtreeCount }
+                .thenBy { it.person.id }
+            leftRoots.sortWith(order)
+            rightRoots.sortWith(order)
+
+            val centerGap = rootGap
+            var cursor = -centerGap * 0.5f
+            leftRoots.forEach { node ->
+                val w = node.laneUnitW * s
+                cursor -= w
+                node.laneLeft = cursor
+                node.laneWidth = w
+                node.laneCenter = cursor + w * 0.5f
+                cursor -= rootGap
+            }
+            cursor = centerGap * 0.5f
+            rightRoots.forEach { node ->
+                val w = node.laneUnitW * s
+                node.laneLeft = cursor
+                node.laneWidth = w
+                node.laneCenter = cursor + w * 0.5f
+                cursor += w + rootGap
+            }
+        }
+
+        var minRelX = Float.POSITIVE_INFINITY
+        var maxRelX = Float.NEGATIVE_INFINITY
+        roots.forEach { r ->
+            minRelX = min(minRelX, r.laneLeft)
+            maxRelX = max(maxRelX, r.laneLeft + r.laneWidth)
+        }
+        if (roots.isEmpty()) {
+            minRelX = 0f
+            maxRelX = 0f
+        }
+        val halfCanopy = max(abs(minRelX), abs(maxRelX)).coerceAtLeast(1f)
+        val posterW = if (roots.isEmpty()) 1500f else max(1500f, 2f * halfCanopy / 0.91f)
+
+        // Recursive x placement inside each disjoint lane / child interval.
+        fun placeNodeX(node: TNode, leftX: Float, width: Float) {
+            val center = leftX + width * 0.5f
+            val slots = 1 + node.companions.size
+            val groupW = slots * cardW + (slots - 1) * hGap + 2f * tiltPad
+            val gLeft = center - groupW * 0.5f
+            val sign = when {
+                center > 1e-3f -> 1f
+                center < -1e-3f -> -1f
+                else -> if ((node.person.id.hashCode() and 1) == 0) 1f else -1f
+            }
+            node.sideSign = sign
+            node.companionCx = FloatArray(node.companions.size)
+            if (sign > 0f) {
+                val pcx = gLeft + tiltPad + cardW * 0.5f
+                node.personCx = pcx
+                node.companions.forEachIndexed { k, _ ->
+                    node.companionCx[k] = pcx + (k + 1) * slotStep
+                }
+            } else {
+                val pcx = gLeft + groupW - tiltPad - cardW * 0.5f
+                node.personCx = pcx
+                node.companions.forEachIndexed { k, _ ->
+                    node.companionCx[k] = pcx - (k + 1) * slotStep
+                }
+            }
+            if (node.children.isNotEmpty()) {
+                val childTotal = node.children.fold(0f) { acc, ch -> acc + ch.laneUnitW * s } +
+                    childGap * (node.children.size - 1)
+                var cx = center - childTotal * 0.5f
+                node.children.forEach { child ->
+                    val cw = child.laneUnitW * s
+                    placeNodeX(child, cx, cw)
+                    cx += cw + childGap
+                }
+            }
+        }
+        roots.forEach { root -> placeNodeX(root, root.laneLeft, root.laneWidth) }
+
+        val maxStep = cardH * 1.46f
+        val minStep = cardH * 1.13f
+        var maxLaneHeight = 0f
+        roots.forEach { root ->
+            val t = (abs(root.laneCenter) / halfCanopy).coerceIn(0f, 1f)
+            val factor = 1f - 0.32f * t.pow(1.2f)
+            val step = (maxStep * factor).coerceAtLeast(minStep)
+            fun assign(node: TNode, depth: Int) {
+                node.depthInLane = depth
+                node.laneStep = step
+                node.children.forEach { assign(it, depth + 1) }
+            }
+            assign(root, 0)
+            maxLaneHeight = max(maxLaneHeight, root.depthSpan * step + cardH)
+        }
+
+        fun assignTilt(node: TNode) {
+            val frac = (abs(node.personCx) / halfCanopy).coerceIn(0f, 1f)
+            val h = node.person.id.hashCode()
+            val jitter = (((h % 41) + 41) % 41 / 40f - 0.5f) * 0.03f
+            val mag = 0.045f + 0.07f * frac
+            node.tiltRad = (node.sideSign * mag + jitter).coerceIn(-0.17f, 0.17f)
+            node.children.forEach { assignTilt(it) }
+        }
+        roots.forEach { assignTilt(it) }
+
+        // Poster / trunk proportions.
+        val topW = max(118f, 0.066f * posterW)
+        val bottomW = max(188f, 0.160f * posterW)
+        val decorScale = (bottomW / 198f).coerceIn(1f, 3f)
+        val medallionR = 50f * decorScale
+        val plaqueH = (0.028f * posterW).coerceIn(44f, 84f)
+        val trunkFrac = (0.30f + 0.015f * (trunkCount - 1)).coerceIn(0.30f, 0.42f)
+        val headerFrac = 0.065f
+        val bottomReserve = 0.939f * bottomW + 46f
+
+        val topPlaqueOffset = medallionR * 0.95f
+        val compStemOffset = 0.10f * cardH
+        val boughStartOffset = topPlaqueOffset - 0.90f * cardH - 18f * s
+        val boughRise = (cardH * 1.6f + 20f * s).coerceAtLeast(60f * s)
+        val riseAboveTrunk = boughRise - boughStartOffset
+        val crownNeeded = maxLaneHeight + riseAboveTrunk
+
+        val stackGap = max(20f * s, medallionR * 0.14f)
+        val bottomPad = plaqueH * 1.25f
+        val minTrunkH = if (trunkCount <= 1) {
+            topPlaqueOffset + medallionR + bottomPad
+        } else {
+            val secondCy = topPlaqueOffset + medallionR + stackGap + plaqueH * 0.5f
+            secondCy + (trunkCount - 2) * plaqueH * 1.4f + plaqueH * 0.5f + bottomPad
+        }
+
+        var posterH = posterW * 1.18f
+        var trunkH = trunkFrac * posterH
+        var headerClear = max(300f, headerFrac * posterH)
+        var solved = false
+        var iter = 0
+        while (iter < 8 && !solved) {
+            iter++
+            val content = crownNeeded + bottomReserve
+            var h = max(content / (1f - trunkFrac - headerFrac), posterW * 1.18f)
+            h = max(h, (content + max(300f, headerFrac * h)) / (1f - trunkFrac))
+            val th = max(trunkFrac * h, minTrunkH)
+            val needTop = max(300f, headerFrac * h) + crownNeeded
+            val neededH = max(h, needTop + bottomReserve + th)
+            posterH = neededH
+            trunkH = max(trunkFrac * posterH, minTrunkH)
+            headerClear = max(300f, headerFrac * posterH)
+            if (neededH <= h + 0.5f || iter == 8) solved = true
+        }
+        val bottomY = posterH - bottomReserve
+        val trunkTopY = bottomY - trunkH
+        val topPlaqueCy = trunkTopY + topPlaqueOffset
+        val rootBaseY = trunkTopY - riseAboveTrunk
+        val boughStartY = trunkTopY + boughStartOffset
+        val centerX = posterW * 0.5f
+
+        fun trunkWidthAtY(y: Float): Float {
+            val t = ((bottomY - y) / trunkH.coerceAtLeast(1f)).coerceIn(0f, 1f)
+            return bottomW + (topW - bottomW) * t
+        }
+
+        // Trunk plaque y positions (bottom -> top; the top plaque is the medallion).
+        val plaqueCy = FloatArray(trunkCount)
+        if (trunkCount > 0) {
+            plaqueCy[trunkCount - 1] = topPlaqueCy
+            if (trunkCount >= 2) {
+                plaqueCy[trunkCount - 2] = topPlaqueCy + medallionR + stackGap + plaqueH * 0.5f
+                if (trunkCount >= 3) {
+                    val topLower = plaqueCy[trunkCount - 2]
+                    val lowLimit = bottomY - bottomPad
+                    val spacing = ((lowLimit - topLower) / (trunkCount - 2))
+                        .coerceAtLeast(plaqueH * 1.3f)
+                    for (idx in trunkCount - 3 downTo 0) {
+                        plaqueCy[idx] = topLower + (trunkCount - 2 - idx) * spacing
+                    }
+                }
+            }
+        }
+
+        val plaques = forest.spine.mapIndexed { idx, node ->
+            val cy = plaqueCy[idx]
+            val isTop = idx == trunkCount - 1
+            val tw = trunkWidthAtY(cy)
+            val label = shortArabicLeafName(node.person.name)
+            val font = min(plaqueH * 0.56f, 24f * decorScale)
+            val pw = if (isTop) {
+                2f * medallionR
+            } else {
+                (TreeLayoutEngine.estimateArabicTextWidth(label, font) + 28f * decorScale)
+                    .coerceIn(50f, (tw * 0.74f).coerceAtLeast(60f))
+            }
+            val ph = if (isTop) 2f * medallionR else plaqueH
+            TrunkPlaque(
+                person = node.person,
+                indexFromBottom = idx,
+                totalCount = trunkCount,
+                cx = centerX,
+                cy = cy,
+                width = pw,
+                height = ph,
+                trunkWidthAtY = tw,
+                isTopTrunk = isTop,
+            )
+        }
+
+        val trunkGeometry = TrunkGeometry(
+            centerX = centerX,
+            topY = trunkTopY,
+            bottomY = bottomY,
+            rootBaseY = bottomY + 0.55f * 0.939f * bottomW,
+            topWidth = topW,
+            bottomWidth = bottomW,
+            hasLowerSideBranches = trunkCount > 1,
+            plaques = plaques,
+        )
+
+        val cards = ArrayList<PersonCard>(n)
+        val limbs = ArrayList<OakLimb>()
+        val links = ArrayList<TreeLink>()
+        val leafIds = HashSet<String>()
+
+        // Trunk ancestor cards.
+        forest.spine.forEachIndexed { idx, node ->
+            val plaque = plaques[idx]
+            cards += PersonCard(
+                person = node.person,
+                x = plaque.cx - plaque.width * 0.5f,
+                y = plaque.cy - plaque.height * 0.5f,
+                width = plaque.width,
+                height = plaque.height,
+                isSpouse = false,
+                level = node.row,
+                tiltAngle = 0f,
+                role = LeafRole.TRUNK_FOUNDER,
+                stemX = plaque.cx,
+                stemY = plaque.cy,
+                leafScale = 1f,
+            )
+        }
+
+        // Trunk companions hanging beside their ancestor's plaque.
+        forest.spine.forEachIndexed { idx, node ->
+            val plaque = plaques[idx]
+            val yStem = plaque.cy + compStemOffset
+            val isTop = idx == trunkCount - 1
+            val tw = trunkWidthAtY(plaque.cy)
+            val baseExtent = if (isTop) max(medallionR, tw * 0.5f) else tw * 0.5f
+            node.companions.forEachIndexed { k, spouse ->
+                val side = if (k % 2 == 0) 1f else -1f
+                val tier = k / 2
+                val stemX = centerX + side * (
+                    baseExtent + 0.16f * cardW + cardW * 0.5f + tier * slotStep
+                    )
+                val sh = spouse.id.hashCode()
+                val jitter = (((sh % 31) + 31) % 31 / 30f - 0.5f) * 0.025f
+                val tilt = (side * (0.10f + 0.02f * tier) + jitter).coerceIn(-0.18f, 0.18f)
+                cards += PersonCard(
+                    person = spouse,
+                    x = stemX - cardW * 0.5f,
+                    y = yStem - cardH,
+                    width = cardW,
+                    height = cardH,
+                    isSpouse = true,
+                    level = node.row,
+                    tiltAngle = tilt,
+                    role = LeafRole.COMPANION_SPOUSE,
+                    stemX = stemX,
+                    stemY = yStem,
+                    leafScale = s,
+                )
+                val startX = if (isTop) {
+                    centerX + side * medallionR * 0.55f
+                } else {
+                    centerX + side * tw * 0.47f
+                }
+                val twigW0 = max(2.6f, 5.5f * s)
+                val twigW1 = max(1.8f, 2.6f * s)
+                limbs += OakLimb(
+                    waypoints = listOf(
+                        BranchWaypoint(startX, yStem, twigW0),
+                        BranchWaypoint(stemX, yStem, twigW1),
+                    ),
+                    startDirX = side,
+                    startDirY = 0f,
+                    endDirX = side,
+                    endDirY = 0f,
+                    flare = 1.12f,
+                    softRoot = true,
+                    tension0 = 0.22f,
+                    tension1 = 0.22f,
+                    parentId = node.person.id,
+                    childId = spouse.id,
+                )
+            }
+        }
+
+        // Crown cards and tilts.
+        fun companionTilt(node: TNode, k: Int, spouse: Person): Float {
+            val frac = (abs(node.personCx) / halfCanopy).coerceIn(0f, 1f)
+            val h = spouse.id.hashCode()
+            val jitter = (((h % 41) + 41) % 41 / 40f - 0.5f) * 0.025f
+            val mag = (0.075f + 0.075f * frac + 0.015f * k).coerceAtMost(0.18f)
+            return (node.sideSign * mag + jitter).coerceIn(-0.19f, 0.19f)
+        }
+
+        fun emitNode(node: TNode) {
+            val absX = centerX + node.personCx
+            val tilt = node.tiltRad
+            cards += PersonCard(
+                person = node.person,
+                x = absX - cardW * 0.5f,
+                y = node.baseY - cardH,
+                width = cardW,
+                height = cardH,
+                isSpouse = false,
+                level = node.row,
+                tiltAngle = tilt,
+                role = when {
+                    node.children.isEmpty() -> LeafRole.TERMINAL_LEAF
+                    node.parent?.spine == true || node.parent == null -> LeafRole.ORIGIN_MAJOR
+                    else -> LeafRole.ORIGIN_BRANCH
+                },
+                stemX = absX,
+                stemY = node.baseY,
+                leafScale = s,
+            )
+            if (node.children.isEmpty()) leafIds += node.person.id
+            node.companions.forEachIndexed { k, spouse ->
+                val sx = centerX + node.companionCx[k]
+                val st = companionTilt(node, k, spouse)
+                cards += PersonCard(
+                    person = spouse,
+                    x = sx - cardW * 0.5f,
+                    y = node.baseY - cardH,
+                    width = cardW,
+                    height = cardH,
+                    isSpouse = true,
+                    level = node.row,
+                    tiltAngle = st,
+                    role = LeafRole.COMPANION_SPOUSE,
+                    stemX = sx,
+                    stemY = node.baseY,
+                    leafScale = s,
+                )
+            }
+            node.children.forEach { emitNode(it) }
+        }
+
+        fun assignBase(root: TNode) {
+            fun walk(node: TNode) {
+                node.baseY = rootBaseY - node.depthInLane * root.laneStep
+                node.children.forEach { walk(it) }
+            }
+            walk(root)
+        }
+        roots.forEach { root ->
+            assignBase(root)
+            emitNode(root)
+        }
+
+        // Root boughs: fan out inside the empty band between trunk top and root stems.
+        roots.forEach { root ->
+            val endX = centerX + root.personCx
+            val endY = rootBaseY
+            val single = singleRoot
+            val sideSgn = when {
+                single -> 0f
+                root.laneCenter > 0f -> 1f
+                root.laneCenter < 0f -> -1f
+                else -> if (root.personCx >= 0f) 1f else -1f
+            }
+            val startX = centerX + (if (sideSgn == 0f) 0f else sideSgn * 0.08f * topW)
+            val startY = boughStartY
+            val dx = endX - startX
+            val dy = endY - startY
+            val chord = hypot(dx, dy).coerceAtLeast(1f)
+            val sdx: Float
+            val sdy: Float
+            val edx: Float
+            val edy: Float
+            if (sideSgn == 0f) {
+                sdx = 0f; sdy = -1f; edx = 0f; edy = -1f
+            } else {
+                val sl = hypot(sideSgn, -0.10f)
+                sdx = sideSgn / sl; sdy = -0.10f / sl
+                val el = hypot(sideSgn * 0.02f, -1f)
+                edx = sideSgn * 0.02f / el; edy = -1f / el
+            }
+            val band = (startY - endY).coerceAtLeast(1f)
+            val t0 = min(0.34f, 0.78f * band / (abs(sdy) * chord).coerceAtLeast(1e-3f))
+            val t1 = min(0.34f, 0.85f * band / (abs(edy) * chord).coerceAtLeast(1e-3f))
+            val w0 = ((8f + 1.8f * sqrt(root.subtreeCount.toFloat())) * s)
+                .coerceAtLeast(4f * s)
+                .coerceAtMost(cardW * 0.45f)
+            val w1 = max(2f * s, w0 * 0.32f)
+            limbs += OakLimb(
+                waypoints = listOf(
+                    BranchWaypoint(startX, startY, w0),
+                    BranchWaypoint(endX, endY, w1),
+                ),
+                startDirX = sdx,
+                startDirY = sdy,
+                endDirX = edx,
+                endDirY = edy,
+                flare = 1.28f,
+                softRoot = true,
+                tension0 = t0,
+                tension1 = t1,
+                parentId = root.parent?.person?.id ?: trunkChain.last().id,
+                childId = root.person.id,
+            )
+            links += TreeLink(
+                x1 = startX,
+                y1 = startY,
+                x2 = endX,
+                y2 = endY,
+                startLevel = root.parent?.row ?: 0,
+                targetLevel = root.row,
+                parentId = root.parent?.person?.id ?: trunkChain.last().id,
+                childId = root.person.id,
+            )
+        }
+
+        // Parent -> child limbs inside each lane's empty inter-row band.
+        fun emitChildLimbs(parent: TNode) {
+            val parentX = centerX + parent.personCx
+            val parentY = parent.baseY
+            val exit = TreeLayoutEngine.crownExit(
+                parentX,
+                parentY,
+                Math.toDegrees(parent.tiltRad.toDouble()).toFloat(),
+                cardH,
+            )
+            val leadY = parentY - cardH - 3f * s
+            parent.children.forEach { child ->
+                val childX = centerX + child.personCx
+                val childY = child.baseY
+                val gap = leadY - childY
+                if (gap <= 0.5f) return@forEach
+                val chord = hypot(childX - exit.first, childY - leadY).coerceAtLeast(1f)
+                val control = min(0.54f * gap, chord * 0.86f)
+                val tension = (control / chord).coerceIn(0.001f, 0.86f)
+                val w0 = ((5.2f + 1.15f * sqrt(child.subtreeCount.toFloat())) * s)
+                    .coerceAtLeast(2.6f * s)
+                    .coerceAtMost(cardW * 0.42f)
+                val w1 = if (child.children.isEmpty()) {
+                    max(1.6f, 2.4f * s)
+                } else {
+                    max(2.6f, w0 * 0.55f)
+                }
+                limbs += OakLimb(
+                    waypoints = listOf(
+                        BranchWaypoint(exit.first, exit.second, w0),
+                        BranchWaypoint(childX, childY, w1),
+                    ),
+                    startDirX = 0f,
+                    startDirY = -1f,
+                    endDirX = 0f,
+                    endDirY = -1f,
+                    flare = 1.35f,
+                    softRoot = false,
+                    tension0 = tension,
+                    tension1 = tension,
+                    parentId = parent.person.id,
+                    childId = child.person.id,
+                    leadY = leadY,
+                )
+                links += TreeLink(
+                    x1 = exit.first,
+                    y1 = exit.second,
+                    x2 = childX,
+                    y2 = childY,
+                    startLevel = parent.row,
+                    targetLevel = child.row,
+                    parentId = parent.person.id,
+                    childId = child.person.id,
+                )
+                emitChildLimbs(child)
+            }
+        }
+        roots.forEach { root -> emitChildLimbs(root) }
+
+        val canopyTopY = rootBaseY - maxLaneHeight
+        val crownMidY = (canopyTopY + rootBaseY) * 0.5f
+        val crownRy = ((rootBaseY - canopyTopY) * 0.5f + cardH).coerceAtLeast(120f)
+        val crownRx = (halfCanopy + tiltPad * 2f).coerceAtLeast(120f)
+        val baseSpec = PosterSpec.forStyle(tree.style)
+        val spec = baseSpec.copy(
+            width = posterW,
+            height = posterH,
+            canopyCx = centerX,
+            canopyCy = crownMidY,
+            canopyRx = crownRx,
+            canopyRy = crownRy,
+            crownY = trunkTopY,
+            ringOriginY = trunkTopY,
+            ringRx = crownRx,
+            ringRy = crownRy,
+            trunkWaistX = centerX,
+            trunkWaistY = (trunkTopY + bottomY) * 0.5f,
+            trunkTopY = trunkTopY,
+            trunkBottomY = bottomY,
+            trunkTopW = topW,
+            trunkBottomW = bottomW,
+        )
+        val displayAncestors = trunkChain.dropLast(1).reversed().map { shortArabicLeafName(it.name) }
+
+        return TreeLayout(
+            treeId = tree.id,
+            rootId = trunkChain.first().id,
+            style = tree.style,
+            trunkAncestors = displayAncestors,
+            trunkPersonIds = trunkChain.map { it.id },
+            trunkGeometry = trunkGeometry,
+            cards = cards,
+            limbs = limbs,
+            links = links,
+            marriages = emptyList(),
+            unionDots = emptyList(),
+            bounds = Bounds(0f, 0f, posterW, posterH),
+            generationCount = maxRow + 1,
+            levels = cards.associate { it.person.id to it.level },
+            leafIds = leafIds,
+            maxLevel = maxRow,
+            crownX = centerX,
+            crownY = trunkTopY,
+            canopyRadius = (crownRx + crownRy) * 0.5f,
+            canopyRadiusX = crownRx,
+            canopyRadiusY = crownRy,
+            canopyCenterY = crownMidY,
+            posterBounds = Bounds(0f, 0f, posterW, posterH),
+            spec = spec,
+        )
     }
 
     // ------------------------------------------------------------------
