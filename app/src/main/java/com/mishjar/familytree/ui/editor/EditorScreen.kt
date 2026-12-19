@@ -133,6 +133,7 @@ import com.mishjar.familytree.ui.theme.InkFaint
 import com.mishjar.familytree.ui.theme.InkMuted
 import com.mishjar.familytree.ui.theme.MaleTeal
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -148,7 +149,16 @@ fun EditorScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
-    val layout = remember(tree) { TreeLayoutEngine.build(tree) }
+    // The layout build is expensive (hundreds of ms for large trees), while
+    // every keystroke produces a new FamilyTree instance. Debounce the tree
+    // before building the layout so editing text does not freeze the UI.
+    val debouncedTreeRef = remember { mutableStateOf(tree) }
+    LaunchedEffect(tree) {
+        delay(600)
+        debouncedTreeRef.value = tree
+    }
+    val debouncedTree by debouncedTreeRef
+    val layout = remember(debouncedTree) { TreeLayoutEngine.build(debouncedTree) }
     val viewport = remember { TreeViewportState() }
 
     var selectedPersonId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -517,7 +527,7 @@ fun EditorScreen(
                 )
             } else {
                 TreeCanvas(
-                    tree = tree,
+                    tree = debouncedTree,
                     layout = layout,
                     selectedPersonId = selectedPersonId,
                     viewport = viewport,
