@@ -467,6 +467,7 @@ fun HomeScreen(
 
 @Composable
 private fun HomeHeader(onAbout: () -> Unit, onSettings: () -> Unit) {
+    val context = LocalContext.current
     Column {
         Row(verticalAlignment = Alignment.CenterVertically) {
             LogoBadge(size = 58.dp)
@@ -494,6 +495,23 @@ private fun HomeHeader(onAbout: () -> Unit, onSettings: () -> Unit) {
                 Icon(
                     Icons.Outlined.Info,
                     contentDescription = stringResource(R.string.about),
+                    tint = Gold,
+                )
+            }
+            IconButton(onClick = {
+                val link = "https://github.com/${BuildConfig.UPDATE_REPO}/releases/latest/download/app-release.apk"
+                val send = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(
+                        Intent.EXTRA_TEXT,
+                        context.getString(R.string.share_app_message, context.getString(R.string.app_name), link),
+                    )
+                }
+                context.startActivity(Intent.createChooser(send, context.getString(R.string.share_app)))
+            }) {
+                Icon(
+                    Icons.Outlined.Share,
+                    contentDescription = stringResource(R.string.share_app),
                     tint = Gold,
                 )
             }
