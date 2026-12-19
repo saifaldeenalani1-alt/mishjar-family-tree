@@ -954,10 +954,10 @@ class TreePainter(
         val shortName = shortArabicLeafName(card.person.name)
         val lightText = LevelPalette.luminance(levelColor) < 0.58f
         val baseTextSize = when {
-            hPx <= 98f * card.leafScale -> 23.0f * card.leafScale
-            shortName.length >= 8 -> 20.0f * card.leafScale
-            shortName.length >= 5 -> 25.0f * card.leafScale
-            else -> 27.5f * card.leafScale
+            hPx <= 98f * card.leafScale -> 28.0f * card.leafScale
+            shortName.length >= 8 -> 24.0f * card.leafScale
+            shortName.length >= 5 -> 27.0f * card.leafScale
+            else -> 30.0f * card.leafScale
         }
         val cosT = kotlin.math.cos(card.tiltAngle.toDouble()).toFloat()
         val sinT = kotlin.math.sin(card.tiltAngle.toDouble()).toFloat()

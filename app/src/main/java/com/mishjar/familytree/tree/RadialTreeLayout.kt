@@ -110,21 +110,26 @@ object RadialTreeLayout {
         val maxLevel = allNodes.maxOf { it.level }
 
         // Deep families grow the poster instead of crushing the rings together.
-        val step = max(MIN_STEP, (TARGET_RING - MEDALLION_RADIUS) / max(1, maxLevel))
-        val outerRadius = MEDALLION_RADIUS + 22f + maxLevel * step
+        // Cap the first-generation ring radius so the 1st circle isn't absurdly far from the medallion.
+        val unconstrainedStep = (TARGET_RING - MEDALLION_RADIUS) / max(1, maxLevel)
+        val firstRingRadius = MEDALLION_RADIUS + 22f
+        val maxFirstRing = 200f  // reasonable distance from center
+        val effectiveStep = min(unconstrainedStep, maxFirstRing - firstRingRadius)
+        val outerRadius = firstRingRadius + effectiveStep * max(1, maxLevel)
         val posterWidth = max(1500f, outerRadius * 2f + MARGIN * 2f)
         val posterHeight = max(2000f, outerRadius * 2f + HEADER + FOOTER)
         val centerX = posterWidth / 2f
         val centerY = HEADER + outerRadius
 
-        fun ringFor(level: Int): Float = MEDALLION_RADIUS + 22f + level * step
+        fun ringFor(level: Int): Float = firstRingRadius + effectiveStep * level
 
         // Smallest angular width a subtree needs so its own leaf (and companions)
         // stay readable without touching a neighbour. Children are then packed with
         // at least this width before any leftover is shared by descendant count.
         fun computeNeed(node: Node): Float {
             val radius = ringFor(node.level).coerceAtLeast(1f)
-            val own = 135f * (1f + node.spouses.size * 0.8f) * 0.34f / radius
+            // Minimum angular span per person on the ring; compressed by radius.
+            val own = max(20f, 135f * (1f + node.spouses.size * 0.8f) * 0.34f / radius)
             node.need = if (node.children.isEmpty()) own
             else max(own, node.children.sumOf { computeNeed(it).toDouble() }.toFloat())
             return node.need
@@ -145,13 +150,22 @@ object RadialTreeLayout {
             val total = weights.sum().coerceAtLeast(0.001f)
             val totalNeed = node.children.sumOf { it.need.toDouble() }.toFloat().coerceAtLeast(0.001f)
             val available = end - start
+            // Ensure each child gets at least a minimum angular width so no branch
+            // collapses to zero width even when need totals exceed the available space.
+            val minPerChild = max(12f, available / max(1, node.children.size).coerceAtLeast(1f))
             val leftover = available - totalNeed
             var cursor = start
             node.children.forEachIndexed { index, child ->
-                val span = if (leftover >= 0f) {
-                    child.need + leftover * (weights[index] / total)
+                val effectiveNeed = child.need.coerceAtLeast(minPerChild)
+                val span = if (leftover + effectiveNeed >= available) {
+                    // space is tight: distribute proportionally but respect min width
+                    available * (effectiveNeed / (node.children.sumOf { it.need.coerceAtLeast(minPerChild) }.toDouble().coerceAtLeast(0.001f)))
+                } else if (leftover >= 0f) {
+                    // room to spare: give each their need plus an equal share of leftovers
+                    effectiveNeed + leftover * (weights[index] / total)
                 } else {
-                    available * (child.need / totalNeed)
+                    // deficit: share the shortage proportionally
+                    available * (effectiveNeed / node.children.sumOf { it.need.coerceAtLeast(minPerChild) }.toDouble().coerceAtLeast(0.001f))
                 }
                 assign(child, cursor, cursor + span)
                 cursor += span
@@ -165,7 +179,7 @@ object RadialTreeLayout {
             if (level == 0) return 1f
             val radius = ringFor(level)
             val arc = (2 * PI * radius / max(1, counts[level])).toFloat()
-            return minOf(1f, arc / 135f, step * 0.74f / 98f).coerceAtLeast(0.34f)
+            return minOf(1f, arc / 135f, effectiveStep * 0.74f / 98f).coerceAtLeast(0.34f)
         }
 
         val cards = mutableListOf<PersonCard>()
@@ -238,7 +252,7 @@ object RadialTreeLayout {
             // so the height must stay well below both the slice arc and the ring gap.
             val memberH = minOf(
                 TreeLayoutEngine.LEAF_HEIGHT * scale,
-                step * 0.7f,
+                effectiveStep * 0.7f,
                 slot * radius / 2.5f,
             ).coerceAtLeast(6f)
             fun placeMember(person: Person, index: Int, isSpouse: Boolean, role: LeafRole): Pair<Float, Float> {
@@ -277,7 +291,7 @@ object RadialTreeLayout {
             node.spouses.forEachIndexed { index, spouse ->
                 placeMember(spouse, index + 1, true, LeafRole.COMPANION_SPOUSE)
                 val spouseAngle = node.start + slot * (index + 1.5f)
-                val accent = (8f / radius.coerceAtLeast(1f)).coerceAtMost(step * 0.5f / radius)
+                val accent = (8f / radius.coerceAtLeast(1f)).coerceAtMost(effectiveStep * 0.5f / radius)
                 segments += RadialSegment(spouse.id, max(1, level), spouseAngle - accent, spouseAngle + accent, isSpouse = true, color = segmentColor(node))
             }
 
@@ -326,7 +340,7 @@ object RadialTreeLayout {
             posterBounds = Bounds(0f, 0f, posterWidth, posterHeight),
             spec = spec,
             radialRings = rings,
-            radialBandWidth = step * 0.6f,
+            radialBandWidth = effectiveStep * 0.6f,
             radialSegments = segments,
         )
     }

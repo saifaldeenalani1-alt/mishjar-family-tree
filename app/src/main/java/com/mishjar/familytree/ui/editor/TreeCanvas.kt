@@ -245,7 +245,10 @@ fun TreeCanvas(
                     onDrag = { change, dragAmount ->
                         if (activeKey == null) return@detectDragGestures
                         change.consume()
-                        accumulated += dragAmount / viewport.scale
+                        // Use unscaled delta for smooth dragging regardless of zoom level.
+                        // A small divisor keeps motion feeling natural without needing
+                        // scale-compensation that produces jitter when zoomed in/out.
+                        accumulated += dragAmount * max(0.1f, 1f / max(viewport.scale, 0.1f))
                     },
                 )
             },
