@@ -48,29 +48,40 @@ data class PersonCard(
     val height: Float,
     val isSpouse: Boolean,
     val level: Int,
-    /** Botanical tilt in radians around stem attachment. */
+    /** Botanical tilt in radians around the card's visual center (stem tracks rotation). */
     val tiltAngle: Float = 0f,
     val role: LeafRole = LeafRole.TERMINAL_LEAF,
     val stemX: Float = x + width / 2f,
     val stemY: Float = y + height,
     val leafScale: Float = 1f,
+    val zIndex: Int = 0,
+    val locked: Boolean = false,
+    val hidden: Boolean = false,
 ) {
     val centerX: Float get() = x + width / 2f
     val centerY: Float get() = y + height / 2f
     val bottom: Float get() = y + height
     val tiltDegrees: Float get() = Math.toDegrees(tiltAngle.toDouble()).toFloat()
 
+    /** Local-coordinate hit-test centered on `(centerX, centerY)` aligned with `tiltAngle`. */
     fun contains(px: Float, py: Float): Boolean {
+        if (hidden) return false
         if (role == LeafRole.TRUNK_FOUNDER || abs(tiltAngle) < 1e-4f) {
             return px in x..(x + width) && py in y..(y + height)
         }
-        val dx = px - stemX
-        val dy = py - stemY
+        val dx = px - centerX
+        val dy = py - centerY
         val c = cos(-tiltAngle)
         val s = sin(-tiltAngle)
         val lx = dx * c - dy * s
         val ly = dx * s + dy * c
-        return lx in (-width * 0.5f)..(width * 0.5f) && ly in (-height * 0.96f)..(height * 0.04f)
+        return lx in (-width * 0.5f)..(width * 0.5f) && ly in (-height * 0.5f)..(height * 0.5f)
+    }
+
+    fun distanceSquaredToCenter(px: Float, py: Float): Float {
+        val dx = px - centerX
+        val dy = py - centerY
+        return dx * dx + dy * dy
     }
 }
 
@@ -103,6 +114,7 @@ data class OakLimb(
      * then travels through the empty band between two generations.
      */
     val leadY: Float? = null,
+    val isSharedStem: Boolean = false,
 )
 
 /** Logical parent-child connection metadata for tests and compatibility. */
@@ -246,6 +258,8 @@ data class GeoConnector(
     val isMainSpine: Boolean = false,
     val isSpouseBar: Boolean = false,
     val cornerRadius: Float = 8f,
+    val parentId: String? = null,
+    val childId: String? = null,
 )
 
 data class GeoJoint(
@@ -302,14 +316,40 @@ data class TreeLayout(
     val radialBandWidth: Float = 0f,
     /** Coloured donut segments per person when the style is RADIAL_RINGS. */
     val radialSegments: List<RadialSegment> = emptyList(),
+    /** Optional Arabic warning when a fixed canvas becomes too dense for comfortable reading. */
+    val readabilityWarning: String? = null,
 ) {
     val isEmpty: Boolean get() = cards.isEmpty()
 
-    fun cardAt(px: Float, py: Float): PersonCard? =
-        cards.lastOrNull { it.contains(px, py) }
+    private val cardById: Map<String, PersonCard> by lazy {
+        HashMap<String, PersonCard>(cards.size).apply {
+            cards.forEach { put(it.person.id, it) }
+        }
+    }
+
+    /**
+     * Exact hit-testing among visible cards: highest [PersonCard.zIndex] wins;
+     * ties break by closest visual center so packed neighbors never steal taps.
+     */
+    fun cardAt(px: Float, py: Float): PersonCard? {
+        var best: PersonCard? = null
+        var bestDist = Float.POSITIVE_INFINITY
+        for (card in cards) {
+            if (card.hidden || !card.contains(px, py)) continue
+            val d = card.distanceSquaredToCenter(px, py)
+            if (best == null ||
+                card.zIndex > best.zIndex ||
+                (card.zIndex == best.zIndex && d <= bestDist)
+            ) {
+                best = card
+                bestDist = d
+            }
+        }
+        return best
+    }
 
     fun cardFor(personId: String): PersonCard? =
-        cards.firstOrNull { it.person.id == personId }
+        cardById[personId]
 }
 
 /**
@@ -330,7 +370,9 @@ object TreeLayoutEngine {
     const val ROOT_HEIGHT = 118f
     const val MIN_CROWN_Y_CLEARANCE = 290f
 
-    const val CANOPY_HALF_ANGLE = 1.02f
+    // Wide crown: leaves fill the whole crown ellipse (about ±75°) instead of a
+    // narrow fan above the trunk, so every part of the crown area carries leaves.
+    const val CANOPY_HALF_ANGLE = 1.52f
 
     private class Measured(
         val person: Person,
@@ -533,14 +575,21 @@ object TreeLayoutEngine {
         if (normalized.style == TreeStyle.RADIAL_RINGS) {
             return RadialTreeLayout.build(normalized, trunkChain)
         }
-        // Large / very deep families use the deterministic planar "spine-tidy" engine,
-        // which guarantees zero overlaps and zero limb conflicts at any scale.
-        if (TidyTreeLayout.shouldHandle(normalized, trunkChain)) {
-            return TidyTreeLayout.build(normalized, trunkChain)
+        // Horizontal RTL family layout designed for large trees & clean print posters.
+        if (normalized.style == TreeStyle.HORIZONTAL_FAMILY) {
+            return HorizontalTreeLayout.build(normalized, trunkChain)
         }
+        // Geometric templates keep their dedicated architectural / tidy engines.
         if (normalized.style.isGeometric) {
-            return GeometricTreeLayout.build(normalized, trunkChain)
+            return if (TidyTreeLayout.shouldHandle(normalized, trunkChain)) {
+                TidyTreeLayout.build(normalized, trunkChain)
+            } else {
+                GeometricTreeLayout.build(normalized, trunkChain)
+            }
         }
+        // ALL organic templates (1 to 1000+ persons) use ONE unified, aspect-locked organic
+        // engine — zero 64 -> 65 algorithm cliff and zero runaway horizontal canvas stretching!
+        return UnifiedOrganicTreeLayout.build(normalized, trunkChain)
 
         val trunkIds = trunkChain.map { it.id }.toSet()
         val visited = trunkIds.toMutableSet()
@@ -585,14 +634,20 @@ object TreeLayoutEngine {
         } else {
             (ringOriginY - MIN_CROWN_Y_CLEARANCE - 28f).coerceAtLeast(620f)
         }
+        // Tighten the crown around its leaves: with fewer, larger leaves a compact
+        // dome reads as a full crown instead of a wide fan of thin arms.
+        val tightRingRx = baseSpec.ringRx * 0.80f
+        val tightRingRy = ringRy * 0.82f
         val spec = baseSpec.copy(
             height = posterHeight,
+            ringRx = tightRingRx,
+            canopyRx = tightRingRx * 0.95f,
             canopyCx = trunkGeometry.centerX,
             canopyCy = (MIN_CROWN_Y_CLEARANCE + ringOriginY) * 0.5f,
-            canopyRy = ringRy * 0.49f,
+            canopyRy = tightRingRy * 0.49f,
             crownY = trunkGeometry.topY,
             ringOriginY = ringOriginY,
-            ringRy = ringRy,
+            ringRy = tightRingRy,
             trunkWaistX = trunkGeometry.centerX,
             trunkWaistY = (trunkGeometry.topY + trunkGeometry.bottomY) * 0.5f,
             trunkTopY = trunkGeometry.topY,
@@ -636,9 +691,9 @@ object TreeLayoutEngine {
                 allowStagger = true,
             )
             if (pass.cards.size > 1) {
-                repeat(12) {
+                repeat(4) {
                     if (!hasOverlap(pass!!.cards, padding = 2f)) return@repeat
-                    val nextScale = (leafScale * 0.90f).coerceAtLeast(0.44f)
+                    val nextScale = (leafScale * 0.84f).coerceAtLeast(0.44f)
                     if (nextScale == leafScale) return@repeat
                     leafScale = nextScale
                     pass = runPass(
@@ -869,6 +924,10 @@ object TreeLayoutEngine {
                     links = links,
                     leafIds = leafIds,
                 )
+                // Finally bend any limb that still cuts another leaf or branch. The
+                // leaf positions stay as distributed; the branch takes the long,
+                // winding way round instead of crossing.
+                rerouteCrownLimbs(limbs = limbs, cards = cards, spec = spec)
             }
             return BuiltPass(cards, limbs, links, leafIds, leafScale)
         }
@@ -1863,14 +1922,27 @@ object TreeLayoutEngine {
 
             val (tx, ty) = leafInteriorAnchor(child.stemX, child.stemY, child.tiltDeg, child.leafHeight, if (isTerm) 0.22f else 0.56f)
             val (sdx, sdy, edx, edy, t0, t1) = computeBranchDirections(
-                exitX, exitY, tx, ty, node.tiltDeg, child.tiltDeg, isTrunkRoot = false, straighten = child.straighten,
+                exitX, exitY, tx, ty, node.tiltDeg, child.tiltDeg,
+                isTrunkRoot = false,
+                straighten = child.straighten,
+                parentId = node.person.id,
+                childId = child.person.id,
             )
 
             limbs += OakLimb(
-                waypoints = listOf(
-                    BranchWaypoint(exitX, exitY, wStart),
-                    BranchWaypoint(child.stemX, child.stemY, if (isTerm) 2.8f else max(wEnd, wStart * 0.74f)),
-                    BranchWaypoint(tx, ty, wEnd),
+                waypoints = OrganicBranchRouter.organicWaypoints(
+                    exitX = exitX,
+                    exitY = exitY,
+                    stemX = child.stemX,
+                    stemY = child.stemY,
+                    tipX = tx,
+                    tipY = ty,
+                    wStart = wStart,
+                    wStem = if (isTerm) 2.8f else max(wEnd, wStart * 0.74f),
+                    wTip = wEnd,
+                    isTrunkRoot = false,
+                    parentId = node.person.id,
+                    childId = child.person.id,
                 ),
                 startDirX = sdx,
                 startDirY = sdy,
@@ -1917,22 +1989,22 @@ object TreeLayoutEngine {
         childTiltDeg: Float,
         isTrunkRoot: Boolean,
         straighten: Float,
+        parentId: String? = null,
+        childId: String? = null,
     ): BranchCurveParams {
-        val chordDeg = Math.toDegrees(atan2((targetX - exitX).toDouble(), (-(targetY - exitY)).toDouble())).toFloat()
-        val s = straighten.coerceIn(0f, 1f)
-        fun lerp(a: Float, b: Float, t: Float) = a + (b - a) * t
-        val startDeg = if (isTrunkRoot) {
-            lerp(chordDeg * 0.78f, chordDeg, s)
-        } else {
-            lerp(chordDeg * 0.86f + parentTiltDeg * 0.14f, chordDeg, s)
-        }
-        // Always arrive collinearly with the child leaf's midrib orientation
-        val endDeg = childTiltDeg
-        val t0 = if (isTrunkRoot) lerp(0.46f, 0.16f, s) else lerp(0.42f, 0.15f, s)
-        val t1 = if (isTrunkRoot) lerp(0.34f, 0.16f, s) else lerp(0.32f, 0.16f, s)
-        val (sdx, sdy) = dirFromAngle(startDeg)
-        val (edx, edy) = dirFromAngle(endDeg)
-        return BranchCurveParams(sdx, sdy, edx, edy, t0, t1)
+        val c = OrganicBranchRouter.computeOrganicDirections(
+            exitX = exitX,
+            exitY = exitY,
+            targetX = targetX,
+            targetY = targetY,
+            parentTiltDeg = parentTiltDeg,
+            childTiltDeg = childTiltDeg,
+            isTrunkRoot = isTrunkRoot,
+            parentId = parentId,
+            childId = childId,
+            straighten = straighten,
+        )
+        return BranchCurveParams(c.startDirX, c.startDirY, c.endDirX, c.endDirY, c.tension0, c.tension1)
     }
 
     private data class SharedFork(
@@ -2161,19 +2233,24 @@ object TreeLayoutEngine {
         return results
     }
 
+    /** Number of people a subtree carries: its own leaf plus every descendant leaf and spouse. */
+    private fun angularWeight(node: Measured): Float {
+        var w = 1f + node.spouses.size * 0.65f
+        node.children.forEach { w += angularWeight(it) }
+        return w
+    }
+
     private fun assignAngles(node: Measured) {
         if (node.children.isEmpty()) return
         val span = node.angleEnd - node.angleStart
-        val n = node.children.size
-        // Reserve an equal minimum slice for every child so small branches are not
-        // crushed next to huge ones, then share the rest by descendant weight.
-        val minShare = span * 0.34f / n
-        val weights = node.children.map { it.weight.coerceAtLeast(1f) }
+        // Give every child the share of the crown arc that matches the number of
+        // leaves it carries. A big branch then spreads its leaves evenly over a
+        // big slice, so leaf density is the same everywhere in the crown.
+        val weights = node.children.map { angularWeight(it).coerceAtLeast(0.5f) }
         val totalW = weights.sum().coerceAtLeast(0.001f)
-        val freeShare = (span - minShare * n).coerceAtLeast(0f)
         var cursor = node.angleStart
         node.children.forEachIndexed { i, child ->
-            val childSpan = minShare + freeShare * (weights[i] / totalW)
+            val childSpan = span * (weights[i] / totalW)
             child.angleStart = cursor
             child.angleEnd = cursor + childSpan
             child.angleCenter = cursor + childSpan / 2f
@@ -2189,6 +2266,28 @@ object TreeLayoutEngine {
             out.getOrPut(node.level) { mutableListOf() }.add(node)
         }
         node.children.forEach { collectNodesByLevel(it, out) }
+    }
+
+    /**
+     * Redistributes the arc of every generation so its leaves sit at equal angles
+     * across the full crown. Subtree order is kept, so leaves of one family stay
+     * together, but no ring is left half empty.
+     */
+    private fun spreadLevelsEvenly(root: Measured) {
+        val byLevel = mutableMapOf<Int, MutableList<Measured>>()
+        collectNodesByLevel(root, byLevel)
+        val span = CANOPY_HALF_ANGLE * 2f
+        byLevel.forEach { (_, nodes) ->
+            if (nodes.isEmpty()) return@forEach
+            val ordered = nodes.sortedBy { it.angleCenter }
+            val step = span / ordered.size
+            ordered.forEachIndexed { i, node ->
+                val center = -CANOPY_HALF_ANGLE + step * (i + 0.5f)
+                node.angleCenter = center
+                node.angleStart = center - step * 0.5f
+                node.angleEnd = center + step * 0.5f
+            }
+        }
     }
 
     private fun assignRadialStaggers(
@@ -2239,7 +2338,18 @@ object TreeLayoutEngine {
                 }
             }
 
-            if (hasRowCollision) {
+            if (!hasRowCollision) {
+                // Even when the row fits, spread every generation across the depth of
+                // its crown band instead of parking all leaves on one thin ring. This
+                // fills the whole crown area and leaves room for curved branch paths.
+                row.forEachIndexed { idx, node ->
+                    node.radialOffset = when (idx % 3) {
+                        0 -> -min(inBudget, 0.055f)
+                        1 -> min(outBudget, 0.065f)
+                        else -> min(outBudget * 0.25f, 0.012f)
+                    }
+                }
+            } else {
                 val cappedIn = min(inBudget, 0.055f)
                 if (maxCrowd <= 1.65f) {
                     row.forEachIndexed { idx, node ->
@@ -2541,12 +2651,18 @@ object TreeLayoutEngine {
                         isTrunkRoot = p.level == 0,
                         straighten = c.straighten,
                     )
-                    val limb = OakLimb(
-                        waypoints = listOf(
+                    val wStem = if (isTermEdge) 2.4f else 6.0f
+                    val waypoints = if (!trunkGeometry.hasLowerSideBranches && p.level >= 1) {
+                        crownLimbWaypoints(spec, exitX, exitY, c.stemX, c.stemY, tx, ty, 12f, wStem, 3f)
+                    } else {
+                        listOf(
                             BranchWaypoint(exitX, exitY, 12f),
-                            BranchWaypoint(c.stemX, c.stemY, if (isTermEdge) 2.4f else 6.0f),
+                            BranchWaypoint(c.stemX, c.stemY, wStem),
                             BranchWaypoint(tx, ty, 3f),
-                        ),
+                        )
+                    }
+                    val limb = OakLimb(
+                        waypoints = waypoints,
                         startDirX = sdx, startDirY = sdy,
                         endDirX = edx, endDirY = edy,
                         tension0 = t0, tension1 = t1,
@@ -2936,13 +3052,26 @@ object TreeLayoutEngine {
 
                     val (tx, ty) = leafInteriorAnchor(child.stemX, child.stemY, child.tiltDeg, child.leafHeight, if (isTerm) 0.22f else 0.56f)
                     val (sdx, sdy, edx, edy, t0, t1) = computeBranchDirections(
-                        anchorX, anchorY, tx, ty, 0f, child.tiltDeg, isTrunkRoot = fork == null, straighten = child.straighten,
+                        anchorX, anchorY, tx, ty, 0f, child.tiltDeg,
+                        isTrunkRoot = fork == null,
+                        straighten = child.straighten,
+                        parentId = node.person.id,
+                        childId = child.person.id,
                     )
                     limbs += OakLimb(
-                        waypoints = listOf(
-                            BranchWaypoint(anchorX, anchorY, wStart),
-                            BranchWaypoint(child.stemX, child.stemY, if (isTerm) 3.2f else max(endW, wStart * 0.80f)),
-                            BranchWaypoint(tx, ty, endW),
+                        waypoints = OrganicBranchRouter.organicWaypoints(
+                            exitX = anchorX,
+                            exitY = anchorY,
+                            stemX = child.stemX,
+                            stemY = child.stemY,
+                            tipX = tx,
+                            tipY = ty,
+                            wStart = wStart,
+                            wStem = if (isTerm) 3.2f else max(endW, wStart * 0.80f),
+                            wTip = endW,
+                            isTrunkRoot = true,
+                            parentId = node.person.id,
+                            childId = child.person.id,
                         ),
                         startDirX = sdx,
                         startDirY = sdy,
@@ -3010,15 +3139,29 @@ object TreeLayoutEngine {
                     child.incomingWidth = if (isTerm) 4.4f else max(9.5f, wBase * 0.74f)
 
                     val (tx, ty) = leafInteriorAnchor(child.stemX, child.stemY, child.tiltDeg, child.leafHeight, if (isTerm) 0.22f else 0.56f)
+                    val wStem = if (isTerm) 3.2f else max(wEnd, wStart * 0.74f)
                     val (sdx, sdy, edx, edy, t0, t1) = computeBranchDirections(
-                        exitX, exitY, tx, ty, node.tiltDeg, child.tiltDeg, isTrunkRoot = false, straighten = child.straighten,
+                        exitX, exitY, tx, ty, node.tiltDeg, child.tiltDeg,
+                        isTrunkRoot = false,
+                        straighten = child.straighten,
+                        parentId = node.person.id,
+                        childId = child.person.id,
                     )
 
                     limbs += OakLimb(
-                        waypoints = listOf(
-                            BranchWaypoint(exitX, exitY, wStart),
-                            BranchWaypoint(child.stemX, child.stemY, if (isTerm) 3.2f else max(wEnd, wStart * 0.74f)),
-                            BranchWaypoint(tx, ty, wEnd),
+                        waypoints = OrganicBranchRouter.organicWaypoints(
+                            exitX = exitX,
+                            exitY = exitY,
+                            stemX = child.stemX,
+                            stemY = child.stemY,
+                            tipX = tx,
+                            tipY = ty,
+                            wStart = wStart,
+                            wStem = wStem,
+                            wTip = wEnd,
+                            isTrunkRoot = false,
+                            parentId = node.person.id,
+                            childId = child.person.id,
                         ),
                         startDirX = sdx,
                         startDirY = sdy,
@@ -3048,6 +3191,259 @@ object TreeLayoutEngine {
             node.children.forEach { placeChildrenRec(it) }
         }
         placeChildrenRec(trunkNode)
+    }
+
+    /**
+     * Turns a crown limb into a gentle arc that follows the crown curvature instead
+     * of a straight chord. The extra mid waypoint lets the limb bend around other
+     * leaves and limbs when a straight path would cut through them.
+     */
+    private fun crownLimbWaypoints(
+        spec: PosterSpec,
+        exitX: Float,
+        exitY: Float,
+        stemX: Float,
+        stemY: Float,
+        tipX: Float,
+        tipY: Float,
+        wStart: Float,
+        wStem: Float,
+        wTip: Float,
+    ): List<BranchWaypoint> {
+        val straight = listOf(
+            BranchWaypoint(exitX, exitY, wStart),
+            BranchWaypoint(stemX, stemY, wStem),
+            BranchWaypoint(tipX, tipY, wTip),
+        )
+        if (hypot(stemX - exitX, stemY - exitY) < 26f) return straight
+        val (bx, by) = crownArcPoint(spec, exitX, exitY, stemX, stemY, 0.55f)
+        return listOf(
+            BranchWaypoint(exitX, exitY, wStart),
+            BranchWaypoint(bx, by, wStart + (wStem - wStart) * 0.55f),
+            BranchWaypoint(stemX, stemY, wStem),
+            BranchWaypoint(tipX, tipY, wTip),
+        )
+    }
+
+    /** Point on the polar arc of the crown between two crown points, at fraction [t]. */
+    private fun crownArcPoint(
+        spec: PosterSpec,
+        ax: Float,
+        ay: Float,
+        bx: Float,
+        by: Float,
+        t: Float,
+    ): Pair<Float, Float> {
+        val rx = spec.ringRx.coerceAtLeast(1f)
+        val ry = spec.ringRy.coerceAtLeast(1f)
+        val nax = (ax - spec.canopyCx) / rx
+        val nay = (spec.ringOriginY - ay) / ry
+        val nbx = (bx - spec.canopyCx) / rx
+        val nby = (spec.ringOriginY - by) / ry
+        val ra = hypot(nax, nay).coerceAtLeast(1e-4f)
+        val rb = hypot(nbx, nby).coerceAtLeast(1e-4f)
+        val aa = atan2(nax, nay)
+        val ab = atan2(nbx, nby)
+        var delta = ab - aa
+        if (delta > Math.PI) delta -= (2 * Math.PI).toFloat()
+        if (delta < -Math.PI) delta += (2 * Math.PI).toFloat()
+        val angle = aa + delta * t
+        val r = ra + (rb - ra) * t
+        return (spec.canopyCx + sin(angle) * rx * r) to (spec.ringOriginY - cos(angle) * ry * r)
+    }
+
+    private fun limbHitsCard(samples: List<LimbSample>, card: PersonCard, inset: Float): Boolean {
+        val quad = Quad(card.x, card.y, card.width, card.height)
+        for (i in 0 until samples.lastIndex) {
+            val a = samples[i]
+            val b = samples[i + 1]
+            if (segmentIntersectsQuad(a.x, a.y, b.x, b.y, quad, inset)) return true
+        }
+        return false
+    }
+
+    private fun limbSegmentsCross(a: List<LimbSample>, b: List<LimbSample>): Boolean {
+        for (i in 0 until a.lastIndex) {
+            for (j in 0 until b.lastIndex) {
+                if (segmentsIntersect(
+                        a[i].x, a[i].y, a[i + 1].x, a[i + 1].y,
+                        b[j].x, b[j].y, b[j + 1].x, b[j + 1].y,
+                    )
+                ) return true
+            }
+        }
+        return false
+    }
+
+    /**
+     * Leaves the crown as placed and only re-routes the limbs: any branch that cuts
+     * an unrelated leaf or another branch gets one extra bend around the obstacle.
+     * The bend is tried on both sides and at growing distances until the path is clear,
+     * so a blocked branch takes a twisted route instead of crossing.
+     */
+    private fun rerouteCrownLimbs(
+        limbs: MutableList<OakLimb>,
+        cards: List<PersonCard>,
+        spec: PosterSpec,
+    ) {
+        if (limbs.size < 2) return
+        val stepCount = if (cards.size > 40) 5 else 6
+        val samples = MutableList(limbs.size) { CanopyFoliage.sampleLimb(limbs[it], stepsPerSeg = stepCount) }
+
+        fun conflicts(limb: OakLimb, pts: List<LimbSample>, selfIndex: Int): Int {
+            var hits = 0
+            for (card in cards) {
+                if (card.person.id == limb.parentId || card.person.id == limb.childId) continue
+                if (limbHitsCard(pts, card, 3f)) hits++
+            }
+            for (j in limbs.indices) {
+                if (j == selfIndex) continue
+                val other = limbs[j]
+                if (other.parentId == limb.parentId || other.parentId == limb.childId ||
+                    other.childId == limb.parentId || other.childId == limb.childId
+                ) continue
+                if (limbSegmentsCross(pts, samples[j])) hits++
+            }
+            return hits
+        }
+
+        fun selfCardsBlock(limb: OakLimb, x: Float, y: Float): Boolean {
+            for (card in cards) {
+                if (card.person.id != limb.parentId && card.person.id != limb.childId) continue
+                if (x > card.x + 4f && x < card.x + card.width - 4f &&
+                    y > card.y + 4f && y < card.y + card.height - 4f
+                ) return true
+            }
+            return false
+        }
+
+        val offsets = floatArrayOf(12f, 26f, 44f, 68f, 96f, 134f)
+        val fractions = floatArrayOf(0.5f, 0.34f, 0.66f)
+        // A blocked branch may dip a little below the crown shoulder to pass under
+        // the leaves in its row; the card test still guards every other leaf.
+        val bottomLimit = spec.crownY + 46f
+
+        repeat(2) {
+            var changed = false
+            for (index in limbs.indices) {
+                val limb = limbs[index]
+                val wps = limb.waypoints
+                if (wps.size < 3) continue
+                if (conflicts(limb, samples[index], index) == 0) continue
+                val stemIdx = wps.lastIndex - 1
+                val exit = wps[0]
+                val stem = wps[stemIdx]
+                val dx = stem.x - exit.x
+                val dy = stem.y - exit.y
+                val len = hypot(dx, dy)
+                if (len < 36f) continue
+                val px = -dy / len
+                val py = dx / len
+                val tail = wps.subList(stemIdx, wps.size).toList()
+
+                var bestWps: List<BranchWaypoint>? = null
+                var bestSamples: List<LimbSample>? = null
+                var bestHits = conflicts(limb, samples[index], index)
+                for (off in offsets) {
+                    for (sign in floatArrayOf(1f, -1f)) {
+                        for (t in fractions) {
+                            val bx = exit.x + dx * t + px * off * sign
+                            val by = exit.y + dy * t + py * off * sign
+                            if (bx < 26f || bx > spec.width - 26f) continue
+                            if (by < MIN_CROWN_Y_CLEARANCE || by > bottomLimit) continue
+                            if (selfCardsBlock(limb, bx, by)) continue
+                            val wNew = exit.width + (stem.width - exit.width) * 0.6f
+                            val candidate = ArrayList<BranchWaypoint>(wps.size + 1)
+                            candidate += exit
+                            candidate += BranchWaypoint(bx, by, wNew)
+                            candidate += tail
+                            val trial = limb.copy(waypoints = candidate)
+                            val trialSamples = CanopyFoliage.sampleLimb(trial, stepsPerSeg = stepCount)
+                            val hits = conflicts(trial, trialSamples, index)
+                            if (hits < bestHits) {
+                                bestHits = hits
+                                bestWps = candidate
+                                bestSamples = trialSamples
+                                if (hits == 0) break
+                            }
+                        }
+                        if (bestHits == 0) break
+                    }
+                    if (bestHits == 0) break
+                }
+                // A single bend can be blocked on both sides. Try a double bend
+                // (S-shape) that winds around the obstacle instead.
+                if (bestHits > 0 && cards.size <= 40) {
+                    val offs2 = floatArrayOf(22f, 48f, 80f)
+                    for (o1 in offs2) {
+                        for (s1 in floatArrayOf(1f, -1f)) {
+                            for (o2 in offs2) {
+                                for (s2 in floatArrayOf(1f, -1f)) {
+                                    val b1x = exit.x + dx * 0.34f + px * o1 * s1
+                                    val b1y = exit.y + dy * 0.34f + py * o1 * s1
+                                    val b2x = exit.x + dx * 0.68f + px * o2 * s2
+                                    val b2y = exit.y + dy * 0.68f + py * o2 * s2
+                                    if (b1x < 26f || b1x > spec.width - 26f || b1y < MIN_CROWN_Y_CLEARANCE || b1y > bottomLimit) continue
+                                    if (b2x < 26f || b2x > spec.width - 26f || b2y < MIN_CROWN_Y_CLEARANCE || b2y > bottomLimit) continue
+                                    if (selfCardsBlock(limb, b1x, b1y) || selfCardsBlock(limb, b2x, b2y)) continue
+                                    val candidate = ArrayList<BranchWaypoint>(wps.size + 2)
+                                    candidate += exit
+                                    candidate += BranchWaypoint(b1x, b1y, exit.width + (stem.width - exit.width) * 0.42f)
+                                    candidate += BranchWaypoint(b2x, b2y, exit.width + (stem.width - exit.width) * 0.74f)
+                                    candidate += tail
+                                    val trial = limb.copy(waypoints = candidate)
+                                    val trialSamples = CanopyFoliage.sampleLimb(trial, stepsPerSeg = 8)
+                                    val hits = conflicts(trial, trialSamples, index)
+                                    if (hits < bestHits) {
+                                        bestHits = hits
+                                        bestWps = candidate
+                                        bestSamples = trialSamples
+                                        if (hits == 0) break
+                                    }
+                                }
+                                if (bestHits == 0) break
+                            }
+                            if (bestHits == 0) break
+                        }
+                        if (bestHits == 0) break
+                    }
+                }
+                // If the very last segment into the leaf tip is the blocked part,
+                // stop the branch at the stem (hidden behind the leaf) instead.
+                if (bestHits > 0) {
+                    for (off in offsets) {
+                        for (sign in floatArrayOf(1f, -1f)) {
+                            val bx = exit.x + dx * 0.5f + px * off * sign
+                            val by = exit.y + dy * 0.5f + py * off * sign
+                            if (bx < 26f || bx > spec.width - 26f) continue
+                            if (by < MIN_CROWN_Y_CLEARANCE || by > bottomLimit) continue
+                            if (selfCardsBlock(limb, bx, by)) continue
+                            val candidate = listOf(
+                                exit,
+                                BranchWaypoint(bx, by, exit.width + (stem.width - exit.width) * 0.6f),
+                                stem,
+                            )
+                            val trial = limb.copy(waypoints = candidate)
+                            val trialSamples = CanopyFoliage.sampleLimb(trial, stepsPerSeg = stepCount)
+                            val hits = conflicts(trial, trialSamples, index)
+                            if (hits < bestHits) {
+                                bestHits = hits
+                                bestWps = candidate
+                                bestSamples = trialSamples
+                                if (hits == 0) break
+                            }
+                        }
+                        if (bestHits == 0) break
+                    }
+                }
+                if (bestWps != null && bestSamples != null) {
+                    limbs[index] = limb.copy(waypoints = bestWps)
+                    samples[index] = bestSamples
+                    changed = true
+                }
+            }
+            if (!changed) return
+        }
     }
 
     private fun placeDescendantSpouses(

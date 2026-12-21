@@ -20,7 +20,12 @@ import android.graphics.Typeface
 import android.text.TextPaint
 import androidx.core.content.res.ResourcesCompat
 import com.mishjar.familytree.R
+import com.mishjar.familytree.data.BackgroundStyle
+import com.mishjar.familytree.data.BranchStyle
+import com.mishjar.familytree.data.DesignConfig
 import com.mishjar.familytree.data.FamilyTree
+import com.mishjar.familytree.data.FrameStyle
+import com.mishjar.familytree.data.NodeShape
 import com.mishjar.familytree.data.PosterMove
 import com.mishjar.familytree.data.TreeStyle
 import kotlin.math.abs
@@ -144,9 +149,11 @@ class TreePainter(
     // One cached colour filter per (generation level, companion) pair.
     private val levelFilters = HashMap<Int, ColorMatrixColorFilter>()
 
-    private fun levelFilter(level: Int, companion: Boolean): ColorMatrixColorFilter =
-        levelFilters.getOrPut(level * 2 + if (companion) 1 else 0) {
-            val tint = if (companion) LevelPalette.companionTintFor(level) else LevelPalette.leafTintFor(level)
+    // One cached colour filter per arbitrary tint ARGB color.
+    private val tintFilters = HashMap<Int, ColorMatrixColorFilter>()
+
+    private fun tintFilterForColor(tint: Int): ColorMatrixColorFilter =
+        tintFilters.getOrPut(tint) {
             val r = ((tint shr 16) and 0xFF) / 255f
             val g = ((tint shr 8) and 0xFF) / 255f
             val b = (tint and 0xFF) / 255f
@@ -165,11 +172,20 @@ class TreePainter(
             )
         }
 
+    private fun levelFilter(level: Int, companion: Boolean): ColorMatrixColorFilter =
+        levelFilters.getOrPut(level * 2 + if (companion) 1 else 0) {
+            val tint = if (companion) LevelPalette.companionTintFor(level) else LevelPalette.leafTintFor(level)
+            tintFilterForColor(tint)
+        }
+
     private val shaderMatrix = Matrix()
     private var barkShader: BitmapShader? = null
     private var canopyKey: Long = Long.MIN_VALUE
     private var canopy: CanopyGeometry = CanopyGeometry(emptyList(), emptyList())
 
+    /**
+     * Full single-pass render (used for exports, previews, and backward compatibility).
+     */
     fun draw(
         canvas: Canvas,
         layout: TreeLayout,
@@ -179,116 +195,870 @@ class TreePainter(
         includePosterFrame: Boolean = true,
     ) {
         if (layout.isEmpty) return
+        val effectiveShadows = showShadows && (tree?.design?.showShadows ?: true)
+        drawBackdropLayer(canvas, layout, tree, includePosterFrame = includePosterFrame)
+        val selectedIds = selectedPersonId?.let { setOf(it) } ?: emptySet()
+        drawTreeContentLayer(
+            canvas = canvas,
+            layout = layout,
+            tree = tree,
+            excludedPersonIds = emptySet(),
+            selectedPersonIds = selectedIds,
+            showShadows = effectiveShadows,
+        )
+        if (includePosterFrame && tree != null) {
+            drawPosterForegroundLayer(canvas, layout, tree)
+        }
+    }
 
+    /**
+     * Cached Layer 1: Background + Decorative Frame + Header/Verses (respects BackgroundStyle,
+     * FrameStyle, FontChoice, and showOrnaments).
+     */
+    fun drawBackdropLayer(
+        canvas: Canvas,
+        layout: TreeLayout,
+        tree: FamilyTree? = null,
+        includePosterFrame: Boolean = true,
+        skipHeader: Boolean = false,
+        skipVerses: Boolean = false,
+        excludedPosterObjectIds: Set<String> = emptySet(),
+    ) {
+        if (layout.isEmpty) return
         val style = tree?.style ?: layout.style
+        val design = tree?.design ?: DesignConfig()
+        val bg = NodeVisualResolver.effectiveBackground(style, design)
+        val frame = NodeVisualResolver.effectiveFrame(style, design)
 
-        // 1. Clean treeless painterly meadow/parchment base & ornate arabesque border frame
-        drawPosterBase(canvas, layout, style)
-        if (!style.isGeometric) {
-            drawOrnateFrame(canvas, layout, style)
+        drawPosterBaseStyled(canvas, layout, style, bg)
+        when (frame) {
+            FrameStyle.ISLAMIC_GOLD -> drawOrnateFrame(canvas, layout, style)
+            FrameStyle.CLASSIC_BORDER -> drawClassicGoldFrame(canvas, layout)
+            FrameStyle.NONE, FrameStyle.TEMPLATE_DEFAULT -> Unit
         }
-
-        // 2. Arabic calligraphy title, subtitle & two ornate verse cartouches above the crown
-        if (includePosterFrame) {
-            drawPosterHeader(canvas, layout, tree, style)
-        }
-
-        val moves = tree?.posterMoves.orEmpty()
-        val treeMove = moves["tree"] ?: PosterMove()
-        val signatureMove = moves["signature"] ?: PosterMove()
-
-        if (style == TreeStyle.RADIAL_RINGS) {
-            canvas.save()
-            canvas.translate(treeMove.dx, treeMove.dy)
-            drawRadialPoster(canvas, layout, selectedPersonId, showShadows)
-            canvas.restore()
-            if (includePosterFrame && tree != null) {
-                drawInfoPanel(canvas, layout, tree, style)
-                canvas.save()
-                canvas.translate(signatureMove.dx, signatureMove.dy)
-                drawDesignerSignature(canvas, layout, tree, style)
-                canvas.restore()
+        if (includePosterFrame && tree != null) {
+            val allExcluded = buildSet {
+                addAll(excludedPosterObjectIds)
+                if (skipHeader) add(CanvasObjectGeometry.OBJECT_TITLE)
+                if (skipVerses) {
+                    add(CanvasObjectGeometry.OBJECT_VERSE_RIGHT)
+                    add(CanvasObjectGeometry.OBJECT_VERSE_LEFT)
+                    add(CanvasObjectGeometry.OBJECT_VERSE_BANNER)
+                }
             }
-            return
+            listOf(
+                CanvasObjectGeometry.OBJECT_TITLE,
+                CanvasObjectGeometry.OBJECT_VERSE_RIGHT,
+                CanvasObjectGeometry.OBJECT_VERSE_LEFT,
+                CanvasObjectGeometry.OBJECT_VERSE_BANNER,
+            ).filter { it !in allExcluded }
+                .sortedBy { tree.effectivePosterObject(it).zIndex }
+                .forEach { key -> drawSinglePosterElement(canvas, layout, tree, key) }
+        } else if (includePosterFrame && !skipHeader) {
+            drawPosterHeaderStyled(canvas, layout, tree, style, design, skipVerses = skipVerses)
         }
+    }
 
-        if (style.isGeometric) {
-            canvas.save()
-            canvas.translate(treeMove.dx, treeMove.dy)
-            drawGeometricBackdrop(canvas, layout.geoBackdrop)
-            drawGeometricConnectors(canvas, layout.geoPaths, layout.geoJoints)
-            layout.cards.forEach { card ->
-                drawGeometricCard(
+    /** Draws info panel & designer signature inside the poster's lower frame. */
+    fun drawPosterForegroundLayer(
+        canvas: Canvas,
+        layout: TreeLayout,
+        tree: FamilyTree,
+        skipSignature: Boolean = false,
+        excludedPosterObjectIds: Set<String> = emptySet(),
+    ) {
+        val allExcluded = buildSet {
+            addAll(excludedPosterObjectIds)
+            if (skipSignature) add(CanvasObjectGeometry.OBJECT_SIGNATURE)
+        }
+        listOf(
+            CanvasObjectGeometry.OBJECT_INFO,
+            CanvasObjectGeometry.OBJECT_SIGNATURE,
+        ).filter { it !in allExcluded }
+            .sortedBy { tree.effectivePosterObject(it).zIndex }
+            .forEach { key -> drawSinglePosterElement(canvas, layout, tree, key) }
+    }
+
+    /**
+     * Unified single-object renderer for EVERY poster object (`title`, `verse_right`,
+     * `verse_left`, `verse_banner`, `info`, `signature`) respecting `dx, dy, scale,
+     * rotationDeg, hidden, zIndex` around [CanvasObjectGeometry.baseBounds].
+     */
+    fun drawSinglePosterElement(
+        canvas: Canvas,
+        layout: TreeLayout,
+        tree: FamilyTree,
+        key: String,
+    ) {
+        val t = tree.effectivePosterObject(key)
+        if (t.hidden) return
+        val base = CanvasObjectGeometry.baseBounds(key, layout, tree) ?: return
+        val style = tree.style
+        val design = tree.design
+        val ui = CanvasObjectGeometry.posterUi(layout)
+        val cx = base.centerX
+        val cy = base.centerY
+
+        canvas.save()
+        canvas.translate(cx + t.dx, cy + t.dy)
+        if (t.rotationDeg != 0f) canvas.rotate(t.rotationDeg)
+        if (t.scale != 1f) canvas.scale(t.scale, t.scale)
+        canvas.translate(-cx, -cy)
+
+        when (key) {
+            CanvasObjectGeometry.OBJECT_TITLE -> drawPosterTitleRaw(canvas, layout, tree, style, design, ui)
+            CanvasObjectGeometry.OBJECT_VERSE_RIGHT -> {
+                drawSingleVerseCartouche(
                     canvas = canvas,
-                    card = card,
-                    selected = card.person.id == selectedPersonId,
-                    showShadow = showShadows,
+                    layout = layout,
+                    style = style,
+                    ui = ui,
+                    isRight = true,
+                    ignoreCardCollision = !t.isIdentity,
                 )
             }
-            canvas.restore()
-            if (includePosterFrame && tree != null) {
-                canvas.save()
-                canvas.translate(signatureMove.dx, signatureMove.dy)
-                drawDesignerSignature(canvas, layout, tree, style)
-                canvas.restore()
+            CanvasObjectGeometry.OBJECT_VERSE_LEFT -> {
+                drawSingleVerseCartouche(
+                    canvas = canvas,
+                    layout = layout,
+                    style = style,
+                    ui = ui,
+                    isRight = false,
+                    ignoreCardCollision = !t.isIdentity,
+                )
             }
-            return
+            CanvasObjectGeometry.OBJECT_VERSE_BANNER -> {
+                val verse = "﴿ يَا أَيُّهَا النَّاسُ إِنَّا خَلَقْنَاكُمْ مِنْ ذَكَرٍ وَأُنْثَىٰ وَجَعَلْنَاكُمْ شُعُوبًا وَقَبَائِلَ لِتَعَارَفُوا ۚ إِنَّ أَكْرَمَكُمْ عِنْدَ اللَّهِ أَتْقَاكُمْ ﴾"
+                textPaint.typeface = NodeVisualResolver.nameRegularTypeface(fonts, design)
+                textPaint.color = TreePalette.VERSE
+                textPaint.alpha = 235
+                val verseSize = fitTextSize(verse, textPaint, maxWidth = 1080f * ui, start = 27f * ui, minSize = 18f * ui)
+                textPaint.textSize = verseSize
+                canvas.drawText(verse, cx, cy + verseSize * 0.32f, textPaint)
+                textPaint.alpha = 255
+            }
+            CanvasObjectGeometry.OBJECT_INFO -> drawInfoPanel(canvas, layout, tree, style, ignoreCardCollision = !t.isIdentity)
+            CanvasObjectGeometry.OBJECT_SIGNATURE -> drawDesignerSignature(canvas, layout, tree, style)
         }
+
+        canvas.restore()
+    }
+
+    /**
+     * Cached Layer 2: Trunk + all static limbs & cards (excluding any actively dragged nodes
+     * and their incident limbs so partial re-rendering stays instant at 60fps).
+     */
+    fun drawTreeContentLayer(
+        canvas: Canvas,
+        layout: TreeLayout,
+        tree: FamilyTree? = null,
+        excludedPersonIds: Set<String> = emptySet(),
+        selectedPersonIds: Set<String> = emptySet(),
+        showShadows: Boolean = true,
+    ) {
+        if (layout.isEmpty) return
+        val style = tree?.style ?: layout.style
+        val design = tree?.design ?: DesignConfig()
+        val effectiveShadows = showShadows && design.showShadows
+        val moves = tree?.posterMoves.orEmpty()
+        val treeMove = moves["tree"] ?: PosterMove()
 
         canvas.save()
         canvas.translate(treeMove.dx, treeMove.dy)
 
-        // 3. Dynamic sculpted 3D oak trunk + spreading roots scaled to trunk ancestor count
-        layout.trunkGeometry?.let { trunk ->
-            drawDynamicTrunk(canvas, trunk, style, showShadows = showShadows)
+        if (style == TreeStyle.RADIAL_RINGS) {
+            drawRadialPoster(canvas, layout, selectedPersonIds.firstOrNull(), effectiveShadows)
+            canvas.restore()
+            return
         }
 
-        // 4. Lineage limbs & spouse stems (zero unused branches, zero empty leaves)
+        if (style.isGeometric) {
+            drawGeometricBackdrop(canvas, layout.geoBackdrop)
+            drawGeometricConnectors(canvas, layout.geoPaths, layout.geoJoints)
+            layout.cards.forEach { card ->
+                if (card.person.id in excludedPersonIds) return@forEach
+                val visual = NodeVisualResolver.resolveNode(card, style, tree)
+                val overrideShape = tree?.nodeStyles?.get(card.person.id)?.shape ?: design.nodeShape
+                if (overrideShape == NodeShape.AUTO) {
+                    drawGeometricCard(
+                        canvas = canvas,
+                        card = card,
+                        selected = card.person.id in selectedPersonIds,
+                        showShadow = effectiveShadows,
+                    )
+                } else {
+                    drawStyledPersonNode(
+                        canvas = canvas,
+                        card = card,
+                        visual = visual,
+                        design = design,
+                        selected = card.person.id in selectedPersonIds,
+                    )
+                }
+            }
+            canvas.restore()
+            return
+        }
+
+        if (style.isHorizontal) {
+            layout.limbs.forEach { limb ->
+                if (isLimbExcluded(limb, excludedPersonIds)) return@forEach
+                drawStyledLimb(canvas, limb, style, design, effectiveShadows)
+            }
+            layout.cards.forEach { card ->
+                if (card.person.id in excludedPersonIds) return@forEach
+                val visual = NodeVisualResolver.resolveNode(card, style, tree)
+                drawStyledPersonNode(
+                    canvas = canvas,
+                    card = card,
+                    visual = visual,
+                    design = design,
+                    selected = card.person.id in selectedPersonIds,
+                )
+            }
+            canvas.restore()
+            return
+        }
+
+        // Organic templates (MEADOW_SKY, HERITAGE_GOLD, CLASSIC_PARCHMENT, ISLAMIC_CALLIGRAPHIC)
+        layout.trunkGeometry?.let { trunk ->
+            drawDynamicTrunk(canvas, trunk, style, showShadows = effectiveShadows)
+        }
+
         layout.limbs.filter { it.softRoot }.forEach { limb ->
-            drawOakLimb(canvas, limb, showShadows = showShadows)
+            if (isLimbExcluded(limb, excludedPersonIds)) return@forEach
+            drawStyledLimb(canvas, limb, style, design, effectiveShadows)
         }
         layout.limbs.filter { !it.softRoot }.forEach { limb ->
-            drawOakLimb(canvas, limb, showShadows = showShadows)
+            if (isLimbExcluded(limb, excludedPersonIds)) return@forEach
+            drawStyledLimb(canvas, limb, style, design, effectiveShadows)
         }
 
-        // 5. Named family member botanical leaves (origin leaves, terminal leaves, companion spouses)
         layout.cards.forEach { card ->
-            if (card.role != LeafRole.TRUNK_FOUNDER) {
+            if (card.hidden || card.role == LeafRole.TRUNK_FOUNDER || card.person.id in excludedPersonIds) return@forEach
+            val visual = NodeVisualResolver.resolveNode(card, style, tree)
+            if (visual.shape == NodeShape.LEAF) {
                 drawPersonLeaf(
                     canvas = canvas,
                     card = card,
-                    selected = card.person.id == selectedPersonId,
-                    showShadow = showShadows,
+                    selected = card.person.id in selectedPersonIds,
+                    showShadow = effectiveShadows,
+                    overrideVisual = visual,
+                    design = design,
+                )
+            } else {
+                drawStyledPersonNode(
+                    canvas = canvas,
+                    card = card,
+                    visual = visual,
+                    design = design,
+                    selected = card.person.id in selectedPersonIds,
                 )
             }
         }
 
-        // 6. Auto-fitted ancestor name plaques stacked along the dynamic trunk
         val trunk = layout.trunkGeometry
         if (trunk != null) {
-            drawTrunkPlaques(canvas, trunk, selectedPersonId)
+            drawTrunkPlaques(canvas, trunk, selectedPersonIds.firstOrNull())
         } else {
             layout.cards.firstOrNull { it.role == LeafRole.TRUNK_FOUNDER }?.let { founder ->
-                drawFounderOnTrunk(
-                    canvas = canvas,
-                    founder = founder,
-                    spec = layout.spec,
-                    trunkAncestors = layout.trunkAncestors,
-                    selected = founder.person.id == selectedPersonId,
-                )
+                if (founder.person.id !in excludedPersonIds) {
+                    drawFounderOnTrunk(
+                        canvas = canvas,
+                        founder = founder,
+                        spec = layout.spec,
+                        trunkAncestors = layout.trunkAncestors,
+                        selected = founder.person.id in selectedPersonIds,
+                    )
+                }
             }
         }
 
         canvas.restore()
+    }
 
-        // 7. Family overview block (right) & designer signature (left) inside lower frame
-        if (includePosterFrame && tree != null) {
-            drawInfoPanel(canvas, layout, tree, style)
+    /**
+     * Live Layer 3 (60fps partial overlay): Draws ONLY active/dragged cards and their
+     * incident curved limbs, plus crisp selection highlight rings for `selectedPersonIds`.
+     */
+    fun drawActiveNodesLayer(
+        canvas: Canvas,
+        layout: TreeLayout,
+        tree: FamilyTree? = null,
+        activePersonIds: Set<String>,
+        selectedPersonIds: Set<String> = activePersonIds,
+        showShadows: Boolean = true,
+    ) {
+        if (layout.isEmpty || (activePersonIds.isEmpty() && selectedPersonIds.isEmpty())) return
+        val style = tree?.style ?: layout.style
+        val design = tree?.design ?: DesignConfig()
+        val effectiveShadows = showShadows && design.showShadows
+        val treeMove = tree?.posterMoves?.get("tree") ?: PosterMove()
+
+        canvas.save()
+        canvas.translate(treeMove.dx, treeMove.dy)
+
+        if (activePersonIds.isNotEmpty() && !style.isRadial) {
+            layout.limbs.forEach { limb ->
+                if ((limb.parentId != null && limb.parentId in activePersonIds) ||
+                    (limb.childId != null && limb.childId in activePersonIds)
+                ) {
+                    drawStyledLimb(canvas, limb, style, design, effectiveShadows)
+                }
+            }
+            activePersonIds.forEach { id ->
+                val card = layout.cardFor(id) ?: return@forEach
+                val visual = NodeVisualResolver.resolveNode(card, style, tree)
+                if (visual.shape == NodeShape.LEAF && style.isOrganic && card.role != LeafRole.TRUNK_FOUNDER) {
+                    drawPersonLeaf(
+                        canvas = canvas,
+                        card = card,
+                        selected = id in selectedPersonIds,
+                        showShadow = effectiveShadows,
+                        overrideVisual = visual,
+                        design = design,
+                    )
+                } else {
+                    drawStyledPersonNode(
+                        canvas = canvas,
+                        card = card,
+                        visual = visual,
+                        design = design,
+                        selected = id in selectedPersonIds,
+                    )
+                }
+            }
+        } else if (selectedPersonIds.isNotEmpty()) {
+            // Selection-only ring overlay (zero full-tree redraw!)
+            selectedPersonIds.forEach { id ->
+                val card = layout.cardFor(id) ?: return@forEach
+                drawSelectionGlow(canvas, card)
+            }
+        }
+
+        canvas.restore()
+    }
+
+    private fun isLimbExcluded(limb: OakLimb, excluded: Set<String>): Boolean {
+        if (excluded.isEmpty()) return false
+        return (limb.parentId != null && limb.parentId in excluded) ||
+            (limb.childId != null && limb.childId in excluded)
+    }
+
+    private fun drawSelectionGlow(canvas: Canvas, card: PersonCard) {
+        strokePaint.color = TreePalette.SELECT_GLOW
+        strokePaint.strokeWidth = 3.6f
+        strokePaint.alpha = 240
+        fillPaint.shader = null
+        fillPaint.color = 0x38FFD86B
+        val pad = 5f
+        dstRect.set(card.x - pad, card.y - pad, card.x + card.width + pad, card.y + card.height + pad)
+        val r = min(card.width, card.height) * 0.42f
+        canvas.drawRoundRect(dstRect, r, r, fillPaint)
+        canvas.drawRoundRect(dstRect, r, r, strokePaint)
+        strokePaint.alpha = 255
+    }
+
+    private fun drawPosterBaseStyled(canvas: Canvas, layout: TreeLayout, style: TreeStyle, bg: BackgroundStyle) {
+        val pb = layout.posterBounds
+        dstRect.set(pb.left, pb.top, pb.right, pb.bottom)
+        when (bg) {
+            BackgroundStyle.TRANSPARENT -> return // Leave canvas alpha transparent!
+            BackgroundStyle.CLEAN_WHITE -> {
+                fillPaint.shader = null
+                fillPaint.color = 0xFFFFFFFF.toInt()
+                canvas.drawRect(dstRect, fillPaint)
+            }
+            BackgroundStyle.IVORY_GOLD -> {
+                fillPaint.shader = LinearGradient(
+                    0f, pb.top, 0f, pb.bottom,
+                    intArrayOf(0xFFFFFDF7.toInt(), 0xFFFBF3DF.toInt(), 0xFFF1E3C1.toInt()),
+                    floatArrayOf(0f, 0.55f, 1f),
+                    Shader.TileMode.CLAMP,
+                )
+                canvas.drawRect(dstRect, fillPaint)
+                fillPaint.shader = null
+                // Subtle Islamic watermark rosette behind center
+                val cx = pb.centerX
+                val cy = pb.centerY
+                val rOuter = min(pb.width, pb.height) * 0.34f
+                strokePaint.color = 0x18B0822E
+                strokePaint.strokeWidth = 1.6f
+                canvas.drawCircle(cx, cy, rOuter, strokePaint)
+                canvas.drawCircle(cx, cy, rOuter * 0.86f, strokePaint)
+                for (i in 0 until 12) {
+                    val a = Math.toRadians(i * 30.0)
+                    val x1 = cx + kotlin.math.cos(a).toFloat() * rOuter * 0.86f
+                    val y1 = cy + kotlin.math.sin(a).toFloat() * rOuter * 0.86f
+                    val x2 = cx + kotlin.math.cos(a + Math.PI / 6.0).toFloat() * rOuter
+                    val y2 = cy + kotlin.math.sin(a + Math.PI / 6.0).toFloat() * rOuter
+                    canvas.drawLine(x1, y1, x2, y2, strokePaint)
+                }
+            }
+            BackgroundStyle.MEADOW_NATURAL -> {
+                val bmp = artwork?.meadowPoster
+                if (bmp != null) {
+                    bitmapPaint.alpha = 255
+                    canvas.drawBitmap(bmp, null, dstRect, bitmapPaint)
+                } else {
+                    fillPaint.shader = LinearGradient(
+                        0f, pb.top, 0f, pb.bottom,
+                        0xFFCDE5F3.toInt(), 0xFF7CA454.toInt(), Shader.TileMode.CLAMP,
+                    )
+                    canvas.drawRect(dstRect, fillPaint)
+                    fillPaint.shader = null
+                }
+            }
+            BackgroundStyle.PARCHMENT_CLASSIC, BackgroundStyle.TEMPLATE_DEFAULT -> {
+                val bmp = artwork?.parchmentPoster
+                if (bmp != null) {
+                    bitmapPaint.alpha = 255
+                    canvas.drawBitmap(bmp, null, dstRect, bitmapPaint)
+                } else {
+                    fillPaint.shader = LinearGradient(
+                        0f, pb.top, 0f, pb.bottom,
+                        0xFFFBF7EE.toInt(), 0xFFF2E8D2.toInt(), Shader.TileMode.CLAMP,
+                    )
+                    canvas.drawRect(dstRect, fillPaint)
+                    fillPaint.shader = null
+                }
+            }
+        }
+    }
+
+    private fun drawClassicGoldFrame(canvas: Canvas, layout: TreeLayout) {
+        val pb = layout.posterBounds
+        val fs = posterUi(layout)
+        val pad = 16f * fs
+        val left = pb.left + pad
+        val top = pb.top + pad
+        val right = pb.right - pad
+        val bottom = pb.bottom - pad
+        strokePaint.alpha = 255
+        strokePaint.color = 0xFF835B18.toInt()
+        strokePaint.strokeWidth = 3.0f * fs
+        dstRect.set(left, top, right, bottom)
+        canvas.drawRect(dstRect, strokePaint)
+        strokePaint.color = 0xFFC59B38.toInt()
+        strokePaint.strokeWidth = 1.2f * fs
+        dstRect.set(left + 9f * fs, top + 9f * fs, right - 9f * fs, bottom - 9f * fs)
+        canvas.drawRect(dstRect, strokePaint)
+        // Corner gold diamond accents
+        val d = 5.5f * fs
+        drawDiamondJoint(canvas, left + 9f * fs, top + 9f * fs, d)
+        drawDiamondJoint(canvas, right - 9f * fs, top + 9f * fs, d)
+        drawDiamondJoint(canvas, left + 9f * fs, bottom - 9f * fs, d)
+        drawDiamondJoint(canvas, right - 9f * fs, bottom - 9f * fs, d)
+    }
+
+    private fun drawPosterHeaderStyled(
+        canvas: Canvas,
+        layout: TreeLayout,
+        tree: FamilyTree?,
+        style: TreeStyle,
+        design: DesignConfig,
+        skipVerses: Boolean = false,
+    ) {
+        val cx = layout.posterBounds.centerX
+        val ui = posterUi(layout)
+        drawPosterTitleOnly(canvas, layout, tree, style, design, ui)
+        if (skipVerses || !design.showOrnaments) return
+        val descText = tree?.description?.trim().orEmpty()
+        if (style.isGeometric || style.isHorizontal) {
+            val verse = "﴿ يَا أَيُّهَا النَّاسُ إِنَّا خَلَقْنَاكُمْ مِنْ ذَكَرٍ وَأُنْثَىٰ وَجَعَلْنَاكُمْ شُعُوبًا وَقَبَائِلَ لِتَعَارَفُوا ۚ إِنَّ أَكْرَمَكُمْ عِنْدَ اللَّهِ أَتْقَاكُمْ ﴾"
+            textPaint.typeface = NodeVisualResolver.nameRegularTypeface(fonts, design)
+            textPaint.color = TreePalette.VERSE
+            textPaint.alpha = 235
+            val verseSize = fitTextSize(verse, textPaint, maxWidth = 1080f * ui, start = 27f * ui, minSize = 18f * ui)
+            textPaint.textSize = verseSize
+            canvas.drawText(verse, cx, (if (descText.isNotEmpty()) 214f else 192f) * ui, textPaint)
+            textPaint.alpha = 255
+        } else {
+            drawVerseCartouches(canvas, layout, style, ui, tree?.posterMoves?.get("verses") ?: PosterMove())
+        }
+    }
+
+    private fun drawPosterTitleOnly(
+        canvas: Canvas,
+        layout: TreeLayout,
+        tree: FamilyTree?,
+        style: TreeStyle,
+        design: DesignConfig,
+        ui: Float,
+    ) = drawPosterTitleRaw(canvas, layout, tree, style, design, ui)
+
+    private fun drawPosterTitleRaw(
+        canvas: Canvas,
+        layout: TreeLayout,
+        tree: FamilyTree?,
+        style: TreeStyle,
+        design: DesignConfig,
+        ui: Float,
+    ) {
+        val pb = layout.posterBounds
+        val cx = pb.centerX
+        val titleText = tree?.title?.takeIf { it.isNotBlank() } ?: "شجرة العائلة"
+        val descText = tree?.description?.trim().orEmpty()
+        val subtitleColor = if (style == TreeStyle.MEADOW_SKY) TreePalette.SUBTITLE else 0xFF553C26.toInt()
+        val nameTf = NodeVisualResolver.nameTypeface(fonts, design)
+
+        textPaint.typeface = nameTf
+        textPaint.color = TreePalette.INK
+        val titleSize = fitTextSize(titleText, textPaint, maxWidth = 800f * ui, start = 72f * ui, minSize = 40f * ui)
+        textPaint.textSize = titleSize
+        textHaloPaint.typeface = nameTf
+        textHaloPaint.textSize = titleSize
+        textHaloPaint.color = 0xCCFFFFFF.toInt()
+        textHaloPaint.strokeWidth = 6f * ui
+        canvas.drawText(titleText, cx, pb.top + 124f * ui, textHaloPaint)
+        canvas.drawText(titleText, cx, pb.top + 124f * ui, textPaint)
+
+        if (descText.isNotEmpty()) {
+            textPaint.typeface = fonts.bodyBold
+            textPaint.color = subtitleColor
+            val descSize = fitTextSize(descText, textPaint, maxWidth = 800f * ui, start = 24f * ui, minSize = 16f * ui)
+            textPaint.textSize = descSize
+            textHaloPaint.typeface = fonts.bodyBold
+            textHaloPaint.textSize = descSize
+            textHaloPaint.color = 0xB8FFFFFF.toInt()
+            textHaloPaint.strokeWidth = 3.5f * ui
+            canvas.drawText(descText, cx, pb.top + 174f * ui, textHaloPaint)
+            canvas.drawText(descText, cx, pb.top + 174f * ui, textPaint)
+        }
+    }
+
+    private fun drawStyledLimb(
+        canvas: Canvas,
+        limb: OakLimb,
+        style: TreeStyle,
+        design: DesignConfig,
+        showShadows: Boolean,
+    ) {
+        when (design.branchStyle) {
+            BranchStyle.NATURAL_CURVED -> drawOakLimb(canvas, limb, showShadows)
+            BranchStyle.ORNATE_CURVED -> {
+                drawOakLimb(canvas, limb, showShadows)
+                // Delicate gilded centerline inlay on sturdy boughs
+                val samples = CanopyFoliage.sampleLimb(limb, stepsPerSeg = 14)
+                if (samples.size >= 2) {
+                    val avgW = samples.map { it.halfWidth * 2f }.average().toFloat()
+                    if (avgW >= 5.5f) {
+                        litPath.reset()
+                        samples.forEachIndexed { idx, s ->
+                            if (idx == 0) litPath.moveTo(s.x, s.y) else litPath.lineTo(s.x, s.y)
+                        }
+                        strokePaint.color = 0xFFD4AF5A.toInt()
+                        strokePaint.alpha = 130
+                        strokePaint.strokeWidth = (avgW * 0.14f).coerceIn(0.9f, 2.6f)
+                        canvas.drawPath(litPath, strokePaint)
+                        strokePaint.alpha = 255
+                    }
+                }
+            }
+            BranchStyle.TAPERED_CLASSIC -> drawMinimalOrTaperedLimb(
+                canvas, limb, style, design, showShadows, tapered = true,
+            )
+            BranchStyle.MINIMAL_CLEAN -> drawMinimalOrTaperedLimb(
+                canvas, limb, style, design, showShadows = false, tapered = false,
+            )
+        }
+    }
+
+    private fun drawMinimalOrTaperedLimb(
+        canvas: Canvas,
+        limb: OakLimb,
+        style: TreeStyle,
+        design: DesignConfig,
+        showShadows: Boolean,
+        tapered: Boolean,
+    ) {
+        val samples = CanopyFoliage.sampleLimb(limb, stepsPerSeg = 14)
+        if (samples.size < 2) return
+        val baseColor = NodeVisualResolver.resolveBranchColor(style, design)
+        val dark = NodeVisualResolver.darken(baseColor, 0.25f)
+        val light = NodeVisualResolver.lighten(baseColor, 0.18f)
+
+        if (!tapered) {
+            polyPath.reset()
+            samples.forEachIndexed { idx, s ->
+                if (idx == 0) polyPath.moveTo(s.x, s.y) else polyPath.lineTo(s.x, s.y)
+            }
+            strokePaint.color = baseColor
+            strokePaint.alpha = 240
+            strokePaint.strokeWidth = (samples.first().halfWidth * 1.15f).coerceIn(2.0f, 8.5f)
+            canvas.drawPath(polyPath, strokePaint)
+            strokePaint.alpha = 255
+            fillPaint.shader = null
+            fillPaint.color = NodeVisualResolver.darken(baseColor, 0.12f)
+            canvas.drawCircle(samples.first().x, samples.first().y, strokePaint.strokeWidth * 0.55f, fillPaint)
+            return
+        }
+
+        polyPath.reset()
+        samples.forEachIndexed { idx, s ->
+            val px = s.x + s.nx * s.halfWidth
+            val py = s.y + s.ny * s.halfWidth
+            if (idx == 0) polyPath.moveTo(px, py) else polyPath.lineTo(px, py)
+        }
+        for (i in samples.indices.reversed()) {
+            val s = samples[i]
+            polyPath.lineTo(s.x - s.nx * s.halfWidth, s.y - s.ny * s.halfWidth)
+        }
+        polyPath.close()
+
+        if (showShadows) {
             canvas.save()
-            canvas.translate(signatureMove.dx, signatureMove.dy)
-            drawDesignerSignature(canvas, layout, tree, style)
+            canvas.translate(2f, 3f)
+            fillPaint.shader = null
+            fillPaint.color = 0x20181008
+            canvas.drawPath(polyPath, fillPaint)
             canvas.restore()
         }
+        val x0 = samples.first().x
+        val y0 = samples.first().y
+        val x1 = samples.last().x
+        val y1 = samples.last().y
+        fillPaint.alpha = 255
+        fillPaint.shader = LinearGradient(x0, y0, x1, y1, dark, light, Shader.TileMode.CLAMP)
+        canvas.drawPath(polyPath, fillPaint)
+        fillPaint.shader = null
+    }
+
+    /**
+     * Renders any non-LEAF artistic node shape (Decorative Circle, Oval, Flower, Gold Frame,
+     * Ornate Card, Ancestor Cartouche) with custom border, shadow, font, and deceased mark.
+     */
+    private fun drawStyledPersonNode(
+        canvas: Canvas,
+        card: PersonCard,
+        visual: ResolvedNodeVisual,
+        design: DesignConfig,
+        selected: Boolean,
+    ) {
+        val cx = card.centerX
+        val cy = card.centerY
+        val w = if (visual.shape == NodeShape.DECORATIVE_CIRCLE || visual.shape == NodeShape.FLOWER) {
+            max(card.width, card.height * 0.86f)
+        } else {
+            max(card.width, 76f * card.leafScale)
+        }
+        val h = if (visual.shape == NodeShape.DECORATIVE_CIRCLE || visual.shape == NodeShape.FLOWER) {
+            w
+        } else {
+            max(card.height * 0.62f, 40f * card.leafScale)
+        }
+        val r = min(w, h) * 0.5f
+        val hw = w * 0.5f
+        val hh = h * 0.5f
+
+        canvas.save()
+        canvas.translate(cx, cy)
+        val normShapeDeg = ((card.tiltDegrees % 360f) + 540f) % 360f - 180f
+        if (kotlin.math.abs(normShapeDeg) > 0.1f) {
+            canvas.rotate(normShapeDeg)
+        }
+
+        if (selected) {
+            fillPaint.shader = null
+            fillPaint.color = 0x50FFD86B
+            strokePaint.color = TreePalette.SELECT_GLOW
+            strokePaint.strokeWidth = 3.4f
+            dstRect.set(-hw - 6f, -hh - 6f, hw + 6f, hh + 6f)
+            canvas.drawRoundRect(dstRect, r + 6f, r + 6f, fillPaint)
+            canvas.drawRoundRect(dstRect, r + 6f, r + 6f, strokePaint)
+        }
+
+        val gradTop = NodeVisualResolver.lighten(visual.fillColor, 0.20f)
+        val gradBot = NodeVisualResolver.darken(visual.fillColor, 0.14f)
+
+        fun applyFill() {
+            fillPaint.alpha = 255
+            fillPaint.shader = LinearGradient(0f, -hh, 0f, hh, gradTop, gradBot, Shader.TileMode.CLAMP)
+        }
+
+        when (visual.shape) {
+            NodeShape.DECORATIVE_CIRCLE -> {
+                if (visual.showShadow) {
+                    fillPaint.shader = null
+                    fillPaint.color = 0x2C181008
+                    canvas.drawCircle(2f, 3.5f, r, fillPaint)
+                }
+                applyFill()
+                canvas.drawCircle(0f, 0f, r, fillPaint)
+                fillPaint.shader = null
+                strokePaint.color = visual.borderColor
+                strokePaint.strokeWidth = visual.borderWidth
+                canvas.drawCircle(0f, 0f, r, strokePaint)
+                strokePaint.color = NodeVisualResolver.lighten(visual.borderColor, 0.35f)
+                strokePaint.strokeWidth = max(0.8f, visual.borderWidth * 0.45f)
+                canvas.drawCircle(0f, 0f, r - 4.5f, strokePaint)
+                // Cardinal accent dots
+                fillPaint.color = 0xFFD4AF5A.toInt()
+                val rd = r - 1.5f
+                canvas.drawCircle(0f, -rd, 2.2f, fillPaint)
+                canvas.drawCircle(0f, rd, 2.2f, fillPaint)
+                canvas.drawCircle(-rd, 0f, 2.2f, fillPaint)
+                canvas.drawCircle(rd, 0f, 2.2f, fillPaint)
+            }
+            NodeShape.OVAL -> {
+                dstRect.set(-hw, -hh, hw, hh)
+                if (visual.showShadow) {
+                    fillPaint.shader = null
+                    fillPaint.color = 0x28181008
+                    canvas.save()
+                    canvas.translate(2f, 3.5f)
+                    canvas.drawOval(dstRect, fillPaint)
+                    canvas.restore()
+                }
+                applyFill()
+                canvas.drawOval(dstRect, fillPaint)
+                fillPaint.shader = null
+                strokePaint.color = visual.borderColor
+                strokePaint.strokeWidth = visual.borderWidth
+                canvas.drawOval(dstRect, strokePaint)
+                strokePaint.color = NodeVisualResolver.lighten(visual.borderColor, 0.38f)
+                strokePaint.strokeWidth = max(0.8f, visual.borderWidth * 0.42f)
+                dstRect.set(-hw + 4f, -hh + 3.5f, hw - 4f, hh - 3.5f)
+                canvas.drawOval(dstRect, strokePaint)
+            }
+            NodeShape.FLOWER -> {
+                val petals = 8
+                val petalR = r * 0.44f
+                val ringDist = r * 0.62f
+                if (visual.showShadow) {
+                    fillPaint.shader = null
+                    fillPaint.color = 0x24181008
+                    for (i in 0 until petals) {
+                        val a = Math.toRadians(i * (360.0 / petals))
+                        canvas.drawCircle(
+                            kotlin.math.cos(a).toFloat() * ringDist + 2f,
+                            kotlin.math.sin(a).toFloat() * ringDist + 3f,
+                            petalR, fillPaint,
+                        )
+                    }
+                }
+                applyFill()
+                for (i in 0 until petals) {
+                    val a = Math.toRadians(i * (360.0 / petals))
+                    canvas.drawCircle(
+                        kotlin.math.cos(a).toFloat() * ringDist,
+                        kotlin.math.sin(a).toFloat() * ringDist,
+                        petalR, fillPaint,
+                    )
+                }
+                fillPaint.shader = null
+                strokePaint.color = visual.borderColor
+                strokePaint.strokeWidth = max(0.9f, visual.borderWidth * 0.55f)
+                for (i in 0 until petals) {
+                    val a = Math.toRadians(i * (360.0 / petals))
+                    canvas.drawCircle(
+                        kotlin.math.cos(a).toFloat() * ringDist,
+                        kotlin.math.sin(a).toFloat() * ringDist,
+                        petalR, strokePaint,
+                    )
+                }
+                // Crisp luminous center disc for name legibility
+                fillPaint.color = NodeVisualResolver.lighten(visual.fillColor, 0.25f)
+                canvas.drawCircle(0f, 0f, r * 0.68f, fillPaint)
+                strokePaint.color = 0xFFD4AF5A.toInt()
+                strokePaint.strokeWidth = max(1.0f, visual.borderWidth * 0.6f)
+                canvas.drawCircle(0f, 0f, r * 0.68f, strokePaint)
+            }
+            NodeShape.GOLD_FRAME -> {
+                dstRect.set(-hw, -hh, hw, hh)
+                val corner = min(w, h) * 0.22f
+                if (visual.showShadow) {
+                    fillPaint.shader = null
+                    fillPaint.color = 0x341A0F05
+                    canvas.save()
+                    canvas.translate(2.5f, 4f)
+                    canvas.drawRoundRect(dstRect, corner, corner, fillPaint)
+                    canvas.restore()
+                }
+                applyFill()
+                canvas.drawRoundRect(dstRect, corner, corner, fillPaint)
+                fillPaint.shader = null
+                // Outer antique gold frame
+                strokePaint.color = 0xFF8C6218.toInt()
+                strokePaint.strokeWidth = visual.borderWidth + 1.4f
+                canvas.drawRoundRect(dstRect, corner, corner, strokePaint)
+                // Inner luminous gold hairline
+                strokePaint.color = 0xFFE5C468.toInt()
+                strokePaint.strokeWidth = max(1.0f, visual.borderWidth * 0.55f)
+                dstRect.set(-hw + 4.5f, -hh + 4.5f, hw - 4.5f, hh - 4.5f)
+                canvas.drawRoundRect(dstRect, max(2f, corner - 3f), max(2f, corner - 3f), strokePaint)
+                drawDiamondJoint(canvas, -hw, 0f, 3.2f)
+                drawDiamondJoint(canvas, hw, 0f, 3.2f)
+            }
+            NodeShape.ORNATE_CARD -> {
+                dstRect.set(-hw, -hh, hw, hh)
+                val corner = min(w, h) * 0.28f
+                if (visual.showShadow) {
+                    fillPaint.shader = null
+                    fillPaint.color = 0x26181008
+                    canvas.save()
+                    canvas.translate(2f, 3.5f)
+                    canvas.drawRoundRect(dstRect, corner, corner, fillPaint)
+                    canvas.restore()
+                }
+                applyFill()
+                canvas.drawRoundRect(dstRect, corner, corner, fillPaint)
+                fillPaint.shader = null
+                strokePaint.color = visual.borderColor
+                strokePaint.strokeWidth = visual.borderWidth
+                canvas.drawRoundRect(dstRect, corner, corner, strokePaint)
+            }
+            NodeShape.ANCESTOR_CARTOUCHE, NodeShape.AUTO, NodeShape.LEAF -> {
+                buildCartouchePath(cartouchePath, 0f, 0f, w, h)
+                if (visual.showShadow) {
+                    fillPaint.shader = null
+                    fillPaint.color = 0x301A0F05
+                    canvas.save()
+                    canvas.translate(2f, 3.5f)
+                    canvas.drawPath(cartouchePath, fillPaint)
+                    canvas.restore()
+                }
+                applyFill()
+                canvas.drawPath(cartouchePath, fillPaint)
+                fillPaint.shader = null
+                strokePaint.color = visual.borderColor
+                strokePaint.strokeWidth = visual.borderWidth
+                canvas.drawPath(cartouchePath, strokePaint)
+                buildCartouchePath(cartouchePath, 0f, 0f, w - 7f, h - 6f)
+                strokePaint.color = 0xFFD9B86A.toInt()
+                strokePaint.strokeWidth = 0.9f
+                canvas.drawPath(cartouchePath, strokePaint)
+            }
+        }
+
+        // Arabic name centered crisply inside shape (flips 180° when upside-down for legibility)
+        if (normShapeDeg > 90f || normShapeDeg < -90f) {
+            canvas.rotate(180f)
+        }
+        val shortName = shortArabicLeafName(card.person.name)
+        val tf = NodeVisualResolver.nameTypeface(fonts, design)
+        textPaint.typeface = tf
+        textPaint.color = visual.textColor
+        textHaloPaint.typeface = tf
+        textHaloPaint.color = NodeVisualResolver.contrastHalo(visual.textColor)
+        val maxTextW = w * 0.78f
+        val startSize = NodeVisualResolver.defaultCardTextSize(w, h, shortName) * visual.textScale
+        val fitted = fitTextSize(shortName, textPaint, maxTextW, startSize, 10.5f)
+        textPaint.textSize = fitted
+        textHaloPaint.textSize = fitted
+        textHaloPaint.strokeWidth = 2.0f
+        val baseline = -(textPaint.ascent() + textPaint.descent()) * 0.5f
+        canvas.drawText(shortName, 0f, baseline, textHaloPaint)
+        canvas.drawText(shortName, 0f, baseline, textPaint)
+
+        // Subtle deceased indicator ribbon dot when deathYear is recorded
+        if (visual.isDeceased) {
+            fillPaint.shader = null
+            fillPaint.color = 0xFF5A4636.toInt()
+            canvas.drawCircle(0f, hh - 4.5f, 3.0f, fillPaint)
+        }
+
+        canvas.restore()
     }
 
     private fun getCanopy(layout: TreeLayout): CanopyGeometry {
@@ -384,6 +1154,113 @@ class TreePainter(
      * Two ornate pointed-arch cartouches flanking the title, as in classical printed
      * family-tree posters: a Quranic verse on the right and a hadith on the left.
      */
+    private fun drawSingleVerseCartouche(
+        canvas: Canvas,
+        layout: TreeLayout,
+        style: TreeStyle,
+        ui: Float,
+        isRight: Boolean,
+        ignoreCardCollision: Boolean = false,
+    ) {
+        val pb = layout.posterBounds
+        val w = 184f * ui
+        val h = 252f * ui
+        val cy = pb.top + 326f * ui
+        val cx = if (isRight) pb.right - 158f * ui else pb.left + 158f * ui
+
+        if (!ignoreCardCollision) {
+            val r = RectF(cx - w * 0.5f - 10f * ui, cy - h * 0.5f - 12f * ui, cx + w * 0.5f + 10f * ui, cy + h * 0.5f + 12f * ui)
+            val blocked = layout.cards.any { c ->
+                !c.hidden && c.x < r.right && c.x + c.width > r.left && c.y < r.bottom && c.y + c.height > r.top
+            }
+            if (blocked) return
+        }
+
+        val isMeadow = style == TreeStyle.MEADOW_SKY
+        val ink = if (isMeadow) 0xFF33210E.toInt() else TreePalette.VERSE
+        val headingColor = 0xFF7D5618.toInt()
+        val heading = if (isRight) "قال الله تعالى" else "قال رسول الله ﷺ"
+        val lines = if (isRight) {
+            listOf(
+                "إِنَّا خَلَقْنَاكُمْ",
+                "مِنْ ذَكَرٍ وَأُنْثَىٰ",
+                "وَجَعَلْنَاكُمْ شُعُوبًا",
+                "وَقَبَائِلَ لِتَعَارَفُوا",
+                "إِنَّ أَكْرَمَكُمْ عِنْدَ اللَّهِ",
+                "أَتْقَاكُمْ",
+            )
+        } else {
+            listOf(
+                "تَعَلَّمُوا مِنْ أَنْسَابِكُمْ",
+                "مَا تَصِلُونَ بِهِ",
+                "أَرْحَامَكُمْ",
+                "فَإِنَّ صِلَةَ الرَّحِمِ",
+                "مَحَبَّةٌ فِي الْأَهْلِ",
+                "مَثْرَاةٌ فِي الْمَالِ",
+            )
+        }
+
+        buildArchCartouche(cartouchePath, cx, cy, w, h)
+        canvas.save()
+        canvas.translate(2.5f * ui, 3.5f * ui)
+        fillPaint.shader = null
+        fillPaint.color = 0x301A0F05
+        canvas.drawPath(cartouchePath, fillPaint)
+        canvas.restore()
+
+        fillPaint.alpha = 255
+        fillPaint.shader = LinearGradient(
+            cx, cy - h * 0.5f, cx, cy + h * 0.5f,
+            intArrayOf(0xFFFFFCF0.toInt(), 0xFFF6E8C8.toInt(), 0xFFE9D5A5.toInt()),
+            floatArrayOf(0f, 0.55f, 1f),
+            Shader.TileMode.CLAMP,
+        )
+        canvas.drawPath(cartouchePath, fillPaint)
+        fillPaint.shader = null
+
+        strokePaint.color = 0xFF835A1C.toInt()
+        strokePaint.alpha = 255
+        strokePaint.strokeWidth = 2.4f * ui
+        canvas.drawPath(cartouchePath, strokePaint)
+        buildArchCartouche(cartouchePath, cx, cy, w - 11f * ui, h - 14f * ui)
+        strokePaint.color = 0xFFC79A3E.toInt()
+        strokePaint.alpha = 215
+        strokePaint.strokeWidth = 0.9f * ui
+        canvas.drawPath(cartouchePath, strokePaint)
+        strokePaint.alpha = 255
+
+        drawDiamondJoint(canvas, cx, cy - h * 0.5f - 1f * ui, 4.6f * ui)
+        drawDiamondJoint(canvas, cx, cy + h * 0.5f + 1f * ui, 4.6f * ui)
+
+        textPaint.typeface = fonts.bodyBold
+        textPaint.color = headingColor
+        textPaint.textSize = fitTextSize(heading, textPaint, w * 0.74f, 18f * ui, 12f * ui)
+        val headY = cy - h * 0.285f
+        canvas.drawText(heading, cx, headY, textPaint)
+
+        val ruleY = headY + 13f * ui
+        strokePaint.color = 0xFFB0822E.toInt()
+        strokePaint.alpha = 190
+        strokePaint.strokeWidth = 1.0f * ui
+        canvas.drawLine(cx - 46f * ui, ruleY, cx - 8f * ui, ruleY, strokePaint)
+        canvas.drawLine(cx + 8f * ui, ruleY, cx + 46f * ui, ruleY, strokePaint)
+        strokePaint.alpha = 255
+        drawDiamondJoint(canvas, cx, ruleY, 2.6f * ui)
+
+        textPaint.typeface = fonts.nameRegular
+        textPaint.color = ink
+        val bodySize = 20f * ui
+        val maxW = w * 0.76f
+        val lineGap = 25f * ui
+        var y = ruleY + 24f * ui
+        lines.forEach { line ->
+            textPaint.textSize = fitTextSize(line, textPaint, maxW, bodySize, 12f * ui)
+            textPaint.color = ink
+            canvas.drawText(line, cx, y, textPaint)
+            y += lineGap
+        }
+    }
+
     private fun drawVerseCartouches(
         canvas: Canvas,
         layout: TreeLayout,
@@ -927,80 +1804,137 @@ class TreePainter(
         card: PersonCard,
         selected: Boolean,
         showShadow: Boolean,
+        overrideVisual: ResolvedNodeVisual? = null,
+        design: DesignConfig = DesignConfig(),
     ) {
         val hPx = card.height
         val wPx = card.width
-        // One unified colour per generation level (companions keep a lighter shade
-        // of the same hue so couples remain readable as a pair).
         val level = card.level
         val companion = card.role == LeafRole.COMPANION_SPOUSE
-        val levelColor = if (companion) LevelPalette.softColorFor(level) else LevelPalette.colorFor(level)
+        val levelColor = overrideVisual?.fillColor
+            ?: if (companion) LevelPalette.softColorFor(level) else LevelPalette.colorFor(level)
+        val filter = if (overrideVisual != null) {
+            tintFilterForColor(levelColor)
+        } else {
+            levelFilter(level, companion)
+        }
+        val bitmap = artwork?.leafFor(card.role, card.person.gender)
+        val petioleXFrac = leafPetioleXFrac(card.role, card.person.gender)
+        val normDeg = ((card.tiltDegrees % 360f) + 540f) % 360f - 180f
 
-        drawLeafSprite(
-            canvas = canvas,
-            bitmap = artwork?.leafFor(card.role, card.person.gender),
-            stemX = card.stemX,
-            stemY = card.stemY,
-            tiltDeg = card.tiltDegrees,
-            heightPx = hPx,
-            opacity = 1f,
-            showShadow = showShadow,
-            selected = selected,
-            fallbackColor = levelColor,
-            petioleXFrac = leafPetioleXFrac(card.role, card.person.gender),
-            colorFilter = levelFilter(level, companion),
-        )
+        // COMPOSITE LOCAL COORDINATE SYSTEM:
+        // BOTH the botanical leaf blade AND its Arabic name are drawn inside ONE transform
+        // centered on `(card.centerX, card.centerY)` rotated by `normDeg`.
+        // Rotating, scaling, or moving the leaf moves/rotates/scales the name 1:1 with zero drift!
+        canvas.save()
+        canvas.translate(card.centerX, card.centerY)
+        canvas.rotate(normDeg)
+
+        val left = -wPx * petioleXFrac
+        val top = -hPx * 0.50f
+        val right = left + wPx
+        val bottom = hPx * 0.50f
+
+        if (selected) {
+            fillPaint.shader = null
+            fillPaint.color = 0x55FFD86B
+            dstRect.set(-wPx * 0.5f - 7f, top - 7f, wPx * 0.5f + 7f, bottom + 7f)
+            canvas.drawOval(dstRect, fillPaint)
+            strokePaint.color = TreePalette.SELECT_GLOW
+            strokePaint.strokeWidth = 3.2f
+            strokePaint.alpha = 235
+            canvas.drawOval(dstRect, strokePaint)
+            strokePaint.alpha = 255
+        }
+
+        if (showShadow) {
+            fillPaint.shader = null
+            fillPaint.color = 0x2E1A210F
+            dstRect.set(left + 3f, top + 5f, right + 1f, bottom + 1f)
+            canvas.drawOval(dstRect, fillPaint)
+            fillPaint.alpha = 255
+        }
+
+        if (bitmap != null) {
+            bitmapPaint.alpha = 255
+            bitmapPaint.colorFilter = filter
+            dstRect.set(left, top, right, bottom)
+            canvas.drawBitmap(bitmap, null, dstRect, bitmapPaint)
+            bitmapPaint.colorFilter = null
+        } else {
+            fallbackLeafPath.reset()
+            fallbackLeafPath.moveTo(0f, top)
+            fallbackLeafPath.cubicTo(right * 0.9f, top + hPx * 0.28f, right, top + hPx * 0.72f, 0f, bottom)
+            fallbackLeafPath.cubicTo(left, top + hPx * 0.72f, left * 0.9f, top + hPx * 0.28f, 0f, top)
+            fallbackLeafPath.close()
+            fillPaint.shader = null
+            fillPaint.color = levelColor
+            canvas.drawPath(fallbackLeafPath, fillPaint)
+        }
+
+        // Keep Arabic text right-side-up if rotated beyond ±90° while still centered in local leaf space
+        if (normDeg > 90f || normDeg < -90f) {
+            canvas.rotate(180f)
+        }
 
         val shortName = shortArabicLeafName(card.person.name)
         val lightText = LevelPalette.luminance(levelColor) < 0.58f
+        val textScale = overrideVisual?.textScale ?: 1f
         val baseTextSize = when {
-            hPx <= 98f * card.leafScale -> 28.0f * card.leafScale
-            shortName.length >= 8 -> 24.0f * card.leafScale
-            shortName.length >= 5 -> 27.0f * card.leafScale
-            else -> 30.0f * card.leafScale
+            hPx <= 98f * card.leafScale -> 27.0f * card.leafScale * textScale
+            shortName.length >= 8 -> 23.0f * card.leafScale * textScale
+            shortName.length >= 5 -> 26.0f * card.leafScale * textScale
+            else -> 29.0f * card.leafScale * textScale
         }
-        val cosT = kotlin.math.cos(card.tiltAngle.toDouble()).toFloat()
-        val sinT = kotlin.math.sin(card.tiltAngle.toDouble()).toFloat()
-        val horizChordW = (wPx * hPx) / kotlin.math.hypot(hPx * cosT, wPx * sinT).coerceAtLeast(1f)
-        val maxTextW = horizChordW * 0.80f
+        val maxTextW = wPx * 0.80f
 
-        textPaint.typeface = fonts.name
-        textPaint.color = if (lightText) 0xFFFFFDF6.toInt() else 0xFF1E1308.toInt()
-        textHaloPaint.typeface = fonts.name
-        textHaloPaint.color = if (lightText) 0xE0122A16.toInt() else 0xDCFFFCEE.toInt()
+        val tf = NodeVisualResolver.nameTypeface(fonts, design)
+        val resolvedTextColor = overrideVisual?.textColor
+            ?: if (lightText) 0xFFFFFDF6.toInt() else 0xFF1E1308.toInt()
+        textPaint.typeface = tf
+        textPaint.color = resolvedTextColor
+        textHaloPaint.typeface = tf
+        textHaloPaint.color = NodeVisualResolver.contrastHalo(resolvedTextColor)
 
         val parts = shortName.split(" ").filter { it.isNotEmpty() }
-        val singleFitted = fitTextSize(shortName, textPaint, maxTextW, baseTextSize, 15.0f * card.leafScale)
+        val singleFitted = fitTextSize(shortName, textPaint, maxTextW, baseTextSize, 9.5f * card.leafScale)
 
-        val tx = card.centerX
-        val ty = card.centerY
-        if (parts.size == 2 && singleFitted < 19.5f * card.leafScale) {
-            val twoLineStart = (if (hPx <= 98f * card.leafScale) 19.5f else 22.5f) * card.leafScale
-            val twoLineW = horizChordW * 0.76f
-            val fit0 = fitTextSize(parts[0], textPaint, twoLineW, twoLineStart, 11.5f * card.leafScale)
-            val fit1 = fitTextSize(parts[1], textPaint, twoLineW, twoLineStart, 11.5f * card.leafScale)
+        if (parts.size == 2 && singleFitted < 18.5f * card.leafScale) {
+            val twoLineStart = (if (hPx <= 98f * card.leafScale) 19.0f else 22.0f) * card.leafScale * textScale
+            val twoLineW = wPx * 0.76f
+            val fit0 = fitTextSize(parts[0], textPaint, twoLineW, twoLineStart, 8.5f * card.leafScale)
+            val fit1 = fitTextSize(parts[1], textPaint, twoLineW, twoLineStart, 8.5f * card.leafScale)
             val lineSize = min(fit0, fit1)
             val lineGap = lineSize * 1.05f
 
             textPaint.textSize = lineSize
             textHaloPaint.textSize = lineSize
-            textHaloPaint.strokeWidth = 2.8f * card.leafScale
+            textHaloPaint.strokeWidth = 2.6f * card.leafScale
 
             val offset = -(textPaint.ascent() + textPaint.descent()) * 0.5f
-            val y0 = ty - lineGap * 0.5f + offset
-            val y1 = ty + lineGap * 0.5f + offset
-            canvas.drawText(parts[0], tx, y0, textHaloPaint)
-            canvas.drawText(parts[0], tx, y0, textPaint)
-            canvas.drawText(parts[1], tx, y1, textHaloPaint)
-            canvas.drawText(parts[1], tx, y1, textPaint)
+            val y0 = -lineGap * 0.5f + offset
+            val y1 = lineGap * 0.5f + offset
+            canvas.drawText(parts[0], 0f, y0, textHaloPaint)
+            canvas.drawText(parts[0], 0f, y0, textPaint)
+            canvas.drawText(parts[1], 0f, y1, textHaloPaint)
+            canvas.drawText(parts[1], 0f, y1, textPaint)
         } else {
             textPaint.textSize = singleFitted
             textHaloPaint.textSize = singleFitted
-            textHaloPaint.strokeWidth = 3.2f * card.leafScale
-            val baseline = ty - (textPaint.ascent() + textPaint.descent()) * 0.5f
-            canvas.drawText(shortName, tx, baseline, textHaloPaint)
-            canvas.drawText(shortName, tx, baseline, textPaint)
+            textHaloPaint.strokeWidth = 3.0f * card.leafScale
+            val baseline = -(textPaint.ascent() + textPaint.descent()) * 0.5f
+            canvas.drawText(shortName, 0f, baseline, textHaloPaint)
+            canvas.drawText(shortName, 0f, baseline, textPaint)
         }
+
+        // Subtle deceased indicator ribbon dot when deathYear is recorded
+        if (overrideVisual?.isDeceased == true) {
+            fillPaint.shader = null
+            fillPaint.color = 0xFF5A4636.toInt()
+            canvas.drawCircle(0f, hPx * 0.34f, (3.0f * card.leafScale).coerceAtLeast(2f), fillPaint)
+        }
+
+        canvas.restore()
     }
 
     private fun buildCartouchePath(out: Path, cx: Float, cy: Float, w: Float, h: Float) {
@@ -1669,6 +2603,7 @@ class TreePainter(
         layout: TreeLayout,
         tree: FamilyTree,
         style: TreeStyle,
+        ignoreCardCollision: Boolean = false,
     ) {
         val pb = layout.posterBounds
         val ui = posterUi(layout)
@@ -1680,12 +2615,14 @@ class TreePainter(
         val halo = if (isMeadow) 0xCC121A08.toInt() else 0xC0FAF4E6.toInt()
 
         val topY = pb.bottom - 322f * ui
-        // Skip the block if any card occupies that corner.
-        val anyCard = layout.cards.any { c ->
-            c.x < cx + maxW * 0.5f + 12f * ui && c.x + c.width > cx - maxW * 0.5f - 12f * ui &&
-                c.y < topY + 210f * ui && c.y + c.height > topY - 40f * ui
+        // Skip only when untouched AND a card occupies that corner.
+        if (!ignoreCardCollision) {
+            val anyCard = layout.cards.any { c ->
+                !c.hidden && c.x < cx + maxW * 0.5f + 12f * ui && c.x + c.width > cx - maxW * 0.5f - 12f * ui &&
+                    c.y < topY + 210f * ui && c.y + c.height > topY - 40f * ui
+            }
+            if (anyCard) return
         }
-        if (anyCard) return
 
         val heading = "نبذة عن العائلة"
         textPaint.typeface = fonts.name

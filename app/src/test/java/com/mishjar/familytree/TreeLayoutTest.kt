@@ -86,8 +86,9 @@ class TreeLayoutTest {
             (spec.ringOriginY - stemY) / spec.ringRy,
         )
 
-        val gen1Dists = layout.cards.filter { it.level == 1 && !it.isSpouse }.map { normDist(it.stemX, it.stemY) }
-        val gen2Dists = layout.cards.filter { it.level == 2 && !it.isSpouse }.map { normDist(it.stemX, it.stemY) }
+        val topTrunkLevel = layout.cardFor("r")!!.level
+        val gen1Dists = layout.cards.filter { it.level == topTrunkLevel + 1 && !it.isSpouse }.map { normDist(it.stemX, it.stemY) }
+        val gen2Dists = layout.cards.filter { it.level == topTrunkLevel + 2 && !it.isSpouse }.map { normDist(it.stemX, it.stemY) }
         val gen3Dists = layout.cards.filter { it.level == 3 && !it.isSpouse }.map { normDist(it.stemX, it.stemY) }
 
         assertTrue((gen1Dists.max() - gen1Dists.min()) < 0.03f)
@@ -114,19 +115,14 @@ class TreeLayoutTest {
         assertEquals(LeafRole.ORIGIN_BRANCH, p11.role)
         assertEquals(LeafRole.TERMINAL_LEAF, p23.role)
 
-        val p3Bough = layout.limbs.firstOrNull { it.parentId == "p3" && it.childId == null }
-        assertTrue("Parent with several children must share one bough that forks", p3Bough != null)
+        // Phase 2 dynamic connectors: zero frozen childId == null stubs; each child has its own explicit limb.
+        assertTrue("Zero frozen shared-bough stubs allowed", layout.limbs.none { it.childId == null })
         val p3Branches = layout.limbs.filter { it.parentId == "p3" && it.childId != null && it.childId != "p4" }
         assertEquals(3, p3Branches.size)
-        val (expectedX, expectedY) = TreeLayoutEngine.crownExit(p3.stemX, p3.stemY, p3.tiltDegrees, p3.height)
-        val boughStart = p3Bough!!.waypoints.first()
-        val startDist = hypot(boughStart.x - expectedX, boughStart.y - expectedY)
-        assertTrue("Shared bough from ${p3.person.name} should sprout from top crown ($startDist)", startDist < 24f)
-        val forkPoint = p3Bough.waypoints.last()
         p3Branches.forEach { branch ->
             val start = branch.waypoints.first()
-            val dist = hypot(start.x - forkPoint.x, start.y - forkPoint.y)
-            assertTrue("Child branch from ${p3.person.name} should split off the shared bough fork ($dist)", dist < 2f)
+            val dist = hypot(start.x - p3.centerX, start.y - p3.centerY)
+            assertTrue("Child branch from ${p3.person.name} should originate inside its parent card ($dist)", dist <= p3.height * 0.65f)
         }
 
         layout.cards.filter { it.role == LeafRole.TERMINAL_LEAF || it.role == LeafRole.COMPANION_SPOUSE }.forEach { leafCard ->
@@ -222,21 +218,9 @@ class TreeLayoutTest {
             }
         }
 
-        // Siblings must share one bough from the trunk shoulder that forks into child branches.
+        // Phase 2 dynamic connectors: every root child has its own explicit curved limb attached inside trunk collar.
         val trunk = layout.trunkGeometry!!
-        val rootBoughs = layout.limbs.filter { it.parentId == "r" && it.childId == null }
-        assertEquals("Root siblings should share exactly one bough", 1, rootBoughs.size)
-        val rootBough = rootBoughs.first()
-        val boughStart = rootBough.waypoints.first()
-        assertTrue(
-            "Root bough X (${boughStart.x}) must start inside trunk upper collar (${trunk.centerX} ± ${trunk.topWidth * 0.55f})",
-            abs(boughStart.x - trunk.centerX) <= trunk.topWidth * 0.55f,
-        )
-        assertTrue(
-            "Root bough Y (${boughStart.y}) must start at dynamic trunk top shoulder (${trunk.topY})",
-            boughStart.y in (trunk.topY - 6f)..(trunk.topY + 56f),
-        )
-        val rootFork = rootBough.waypoints.last()
+        assertTrue("Zero frozen shared-bough stubs allowed", layout.limbs.none { it.childId == null })
         val rootChildLimbs = layout.limbs.filter { it.parentId == "r" && it.childId?.startsWith("c") == true }
         assertEquals(6, rootChildLimbs.size)
         for (i in 1..6) {
@@ -245,30 +229,25 @@ class TreeLayoutTest {
         rootChildLimbs.forEach { rootLimb ->
             val p0 = rootLimb.waypoints.first()
             assertTrue(
-                "Root child limb must split off the shared bough fork",
-                hypot(p0.x - rootFork.x, p0.y - rootFork.y) < 2f,
+                "Root child limb X (${p0.x}) must start inside trunk upper collar (${trunk.centerX} ± ${trunk.topWidth * 0.55f})",
+                abs(p0.x - trunk.centerX) <= trunk.topWidth * 0.55f,
+            )
+            assertTrue(
+                "Root child limb Y (${p0.y}) must start at dynamic trunk top shoulder (${trunk.topY})",
+                p0.y in (trunk.topY - 6f)..(trunk.topY + 56f),
             )
         }
 
-        // Married daughters' children share a bough that sprouts from the daughter's crown.
+        // Phase 2 dynamic connectors: married daughters' children each connect directly from the daughter card.
         listOf("c4", "c6").forEach { daughterId ->
             val dCard = layout.cardFor(daughterId)!!
-            val (expectedX, expectedY) = TreeLayoutEngine.crownExit(dCard.stemX, dCard.stemY, dCard.tiltDegrees, dCard.height)
-            val dBough = layout.limbs.firstOrNull { it.parentId == daughterId && it.childId == null }
-            assertTrue("Daughter $daughterId must share one bough", dBough != null)
-            val dBoughStart = dBough!!.waypoints.first()
-            assertTrue(
-                "Bough from daughter $daughterId should sprout from her crown",
-                hypot(dBoughStart.x - expectedX, dBoughStart.y - expectedY) < 24f,
-            )
-            val dFork = dBough.waypoints.last()
             val daughterBranches = layout.limbs.filter { it.parentId == daughterId && it.childId?.startsWith("g") == true }
             assertEquals(2, daughterBranches.size)
             daughterBranches.forEach { branch ->
                 val start = branch.waypoints.first()
                 assertTrue(
-                    "Branch from daughter $daughterId should split off her shared bough fork",
-                    hypot(start.x - dFork.x, start.y - dFork.y) < 2f,
+                    "Branch from daughter $daughterId should start inside her card",
+                    hypot(start.x - dCard.centerX, start.y - dCard.centerY) <= dCard.height * 0.65f,
                 )
             }
         }
@@ -450,9 +429,9 @@ class TreeLayoutTest {
         listOf(150, 300, 600).forEach { dpi ->
             val estimate = TreeExporter.estimatePng(layout, dpi)
             val pixels = estimate.pixelWidth.toLong() * estimate.pixelHeight.toLong()
-            assertTrue("PNG too large at $dpi dpi", pixels <= 18_000_000L)
-            assertTrue(estimate.pixelWidth <= 12_000)
-            assertTrue(estimate.pixelHeight <= 12_000)
+            assertTrue("PNG too large at $dpi dpi", pixels <= 36_000_000L)
+            assertTrue(estimate.pixelWidth <= 14_000)
+            assertTrue(estimate.pixelHeight <= 14_000)
             assertTrue(estimate.effectiveDpi > 0)
         }
     }
@@ -574,8 +553,9 @@ class TreeLayoutTest {
             (stemX - spec.canopyCx) / spec.ringRx,
             (spec.ringOriginY - stemY) / spec.ringRy,
         )
-        val gen1Dists = layout.cards.filter { it.level == 1 && !it.isSpouse }.map { normDist(it.stemX, it.stemY) }
-        val gen2Dists = layout.cards.filter { it.level == 2 && !it.isSpouse }.map { normDist(it.stemX, it.stemY) }
+        val topTrunkLevel = layout.cardFor("r")!!.level
+        val gen1Dists = layout.cards.filter { it.level == topTrunkLevel + 1 && !it.isSpouse }.map { normDist(it.stemX, it.stemY) }
+        val gen2Dists = layout.cards.filter { it.level == topTrunkLevel + 2 && !it.isSpouse }.map { normDist(it.stemX, it.stemY) }
         val gen1Spread = gen1Dists.max() - gen1Dists.min()
         val gen2Spread = gen2Dists.max() - gen2Dists.min()
         assertTrue(

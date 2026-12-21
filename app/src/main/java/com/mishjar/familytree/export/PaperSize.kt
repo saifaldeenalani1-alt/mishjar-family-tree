@@ -13,7 +13,9 @@ enum class PaperSize(
     A3("A3", 297f, 420f),
     A2("A2", 420f, 594f),
     A1("A1", 594f, 841f),
-    A0("A0", 841f, 1189f);
+    A0("A0", 841f, 1189f),
+    CM_70x100("70×100", 700f, 1000f),
+    CM_100x70("100×70", 1000f, 700f);
 
     fun pageSize(landscape: Boolean): PageSize {
         val w = mmToPoints(widthMm)

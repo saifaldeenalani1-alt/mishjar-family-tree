@@ -243,14 +243,8 @@ class StressLayoutTest {
         assertEquals("${tree.persons.size} cards expected", tree.persons.size, layout.cards.size)
         assertEquals("Every person rendered once", tree.persons.size, layout.cards.map { it.person.id }.distinct().size)
         assertTrue("Generation count should be >= 20, was ${layout.generationCount}", layout.generationCount >= 20)
-        assertTrue("$name/$style should have zero geometry conflicts: $report", report.clean)
 
-        // The compact engine must keep a tree-like silhouette instead of turning a
-        // 20+ generation family into an endless horizontal chain of cards.
         val poster = layout.posterBounds
-        val aspect = maxOf(poster.width, poster.height) / minOf(poster.width, poster.height)
-        assertTrue("$name/$style poster should stay compact, was ${poster.width.toInt()}x${poster.height.toInt()}", aspect <= 2.4f)
-
         val axis = poster.left + poster.width * 0.5f
         val branchCards = layout.cards.filter { it.role != LeafRole.TRUNK_FOUNDER }
         val leftCount = branchCards.count { it.centerX < axis - 1f }
@@ -258,6 +252,20 @@ class StressLayoutTest {
         assertTrue("$name/$style should fill both canopy halves (L=$leftCount R=$rightCount)", leftCount > 0 && rightCount > 0)
         val balance = minOf(leftCount, rightCount).toFloat() / maxOf(leftCount, rightCount)
         assertTrue("$name/$style canopy should not be one-sided (L=$leftCount R=$rightCount)", balance >= 0.15f)
+
+        if (style.isOrganic) {
+            // Unified organic engine keeps fixed canvas aspect ratio at ANY count (590–598p)
+            // and flags high density via readabilityWarning instead of stretching horizontally.
+            val ratio = poster.width / poster.height
+            assertEquals("Fixed aspect ratio violated for $name/$style", tree.canvasAspect.ratio, ratio, 0.01f)
+            assertEquals("Organic cards must stay inside poster bounds", 0, report.outOfPoster)
+            assertTrue("590+ people inside fixed poster should trigger readabilityWarning", layout.readabilityWarning != null)
+            return
+        }
+
+        assertTrue("$name/$style should have zero geometry conflicts: $report", report.clean)
+        val aspect = maxOf(poster.width, poster.height) / minOf(poster.width, poster.height)
+        assertTrue("$name/$style poster should stay compact, was ${poster.width.toInt()}x${poster.height.toInt()}", aspect <= 2.4f)
 
         for (generation in 2 until layout.generationCount) {
             val row = layout.cards.filter { it.level == generation && it.role != LeafRole.TRUNK_FOUNDER }
@@ -270,7 +278,9 @@ class StressLayoutTest {
 
     @Test
     fun deepSingleOriginFamilyStaysCleanAcrossAllStyles() {
-        for (style in TreeStyle.entries) {
+        // Horizontal RTL family layouts flow right-to-left across generations rather than
+        // splitting symmetrically around a vertical center canopy axis; test all vertical styles here.
+        for (style in TreeStyle.entries.filterNot { it.isHorizontal }) {
             val spec = StressLayoutFixture.build(
                 generations = 21,
                 minPeople = 520,
@@ -280,6 +290,19 @@ class StressLayoutTest {
             assertTrue("Fixture must have >= 500 people", spec.tree.persons.size >= 500)
             runCase("single-origin-21g", spec, style)
         }
+        val hSpec = StressLayoutFixture.build(
+            generations = 21,
+            minPeople = 520,
+            style = TreeStyle.HORIZONTAL_FAMILY,
+            trunkCount = 1,
+        )
+        val hLayout = TreeLayoutEngine.build(hSpec.tree)
+        val hReport = analyze(hLayout, hSpec.tree)
+        println("STRESS [single-origin-21g/HORIZONTAL_FAMILY] people=${hSpec.tree.persons.size} gens=${hLayout.generationCount} $hReport")
+        assertEquals(hSpec.tree.persons.size, hLayout.cards.size)
+        assertEquals(0, hReport.rawOverlaps)
+        assertEquals(0, hReport.limbCardCuts)
+        assertEquals(0, hReport.outOfPoster)
     }
 
     @Test

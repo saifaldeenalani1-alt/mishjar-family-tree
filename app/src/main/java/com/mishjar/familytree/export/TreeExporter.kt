@@ -35,8 +35,8 @@ data class PngEstimate(
 
 object TreeExporter {
 
-    private const val MAX_PNG_PIXELS = 18_000_000.0
-    private const val MAX_PNG_DIMENSION = 12_000f
+    private const val MAX_PNG_PIXELS = 36_000_000.0
+    private const val MAX_PNG_DIMENSION = 14_000f
     private const val PRINT_EXPORT_DIR = "exports"
 
     fun pdfFileName(tree: FamilyTree, options: PrintOptions): String =
@@ -44,6 +44,57 @@ object TreeExporter {
 
     fun pngFileName(tree: FamilyTree, dpi: Int): String =
         "${safeFileBase(tree)}-${dpi}dpi.png"
+
+    fun svgFileName(tree: FamilyTree): String =
+        "${safeFileBase(tree)}.svg"
+
+    fun writeSvgToUri(
+        context: Context,
+        uri: Uri,
+        tree: FamilyTree,
+        layout: TreeLayout,
+        paper: PaperSize? = null,
+        landscape: Boolean = false,
+    ) {
+        val svg = SvgExporter.buildSvg(tree, layout, paper, landscape)
+        context.contentResolver.openOutputStream(uri)?.use { output ->
+            output.write(svg.toByteArray(Charsets.UTF_8))
+        } ?: error("Unable to open output stream")
+    }
+
+    fun shareSvg(
+        context: Context,
+        tree: FamilyTree,
+        layout: TreeLayout,
+        paper: PaperSize? = null,
+        landscape: Boolean = false,
+    ): Uri {
+        val file = exportFile(context, svgFileName(tree))
+        file.writeText(SvgExporter.buildSvg(tree, layout, paper, landscape), Charsets.UTF_8)
+        return fileUri(context, file)
+    }
+
+    fun renderPreviewBitmap(
+        context: Context,
+        tree: FamilyTree,
+        layout: TreeLayout,
+        options: PrintOptions,
+        maxSidePx: Int = 560,
+    ): Bitmap {
+        val pageSize = options.paper.pageSize(options.landscape)
+        val ratio = pageSize.width / pageSize.height.coerceAtLeast(1f)
+        val w = if (ratio >= 1f) maxSidePx else (maxSidePx * ratio).roundToInt().coerceAtLeast(80)
+        val h = if (ratio >= 1f) (maxSidePx / ratio).roundToInt().coerceAtLeast(80) else maxSidePx
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        val scale = w / pageSize.width
+        canvas.scale(scale, scale)
+        val fonts = TreeFonts.get(context.applicationContext)
+        val artwork = TreeArtwork.get(context.applicationContext)
+        val meta = metaFor(tree, layout, pdfSizeLabel(options))
+        PageComposer.renderPaper(canvas, pageSize.width, pageSize.height, layout, meta, fonts, tree = tree, artwork = artwork)
+        return bmp
+    }
 
     fun safeFileBase(tree: FamilyTree): String {
         val cleaned = tree.title.trim()
@@ -328,6 +379,8 @@ private fun PaperSize.mediaSize(landscape: Boolean): PrintAttributes.MediaSize {
         PaperSize.A2 -> PrintAttributes.MediaSize.ISO_A2
         PaperSize.A1 -> PrintAttributes.MediaSize.ISO_A1
         PaperSize.A0 -> PrintAttributes.MediaSize.ISO_A0
+        PaperSize.CM_70x100 -> PrintAttributes.MediaSize("MISHJAR_70X100", "70×100 cm", 27559, 39370)
+        PaperSize.CM_100x70 -> PrintAttributes.MediaSize("MISHJAR_100X70", "100×70 cm", 39370, 27559)
     }
     return if (landscape) base.asLandscape() else base.asPortrait()
 }

@@ -295,6 +295,12 @@ object TreeOps {
             persons = remaining,
             rootPersonId = newRoot,
             trunkPersonIds = remainingTrunkIds,
+            nodeTransforms = norm.nodeTransforms - personId,
+            nodeStyles = norm.nodeStyles - personId,
+            groups = norm.groups.mapNotNull { g ->
+                val members = g.memberIds.filter { it != personId }
+                if (members.size >= 2) g.copy(memberIds = members) else null
+            },
             updatedAt = System.currentTimeMillis(),
         )
     }

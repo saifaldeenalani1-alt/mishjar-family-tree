@@ -51,8 +51,13 @@ object PageComposer {
         val footerHeight = (minDim * 0.028f).coerceIn(18f, 36f)
 
         val style = tree?.style ?: layout.style
-        fill.color = if (style == TreeStyle.MEADOW_SKY) 0xFFEDE8DC.toInt() else 0xFFF2EBDC.toInt()
-        canvas.drawRect(0f, 0f, pageWidth, pageHeight, fill)
+        val isTransparent = tree != null &&
+            com.mishjar.familytree.tree.NodeVisualResolver.effectiveBackground(style, tree.design) ==
+            com.mishjar.familytree.data.BackgroundStyle.TRANSPARENT
+        if (!isTransparent) {
+            fill.color = if (style == TreeStyle.MEADOW_SKY) 0xFFEDE8DC.toInt() else 0xFFF2EBDC.toInt()
+            canvas.drawRect(0f, 0f, pageWidth, pageHeight, fill)
+        }
 
         val availLeft = margin
         val availTop = margin
@@ -62,7 +67,7 @@ object PageComposer {
         val availH = max(1f, availBottom - availTop)
 
         if (!layout.isEmpty) {
-            val pb = layout.posterBounds
+            val pb = com.mishjar.familytree.tree.LayoutTransformApplier.contentBounds(layout, pad = 20f)
             val fit = min(availW / pb.width, availH / pb.height)
             val scale = min(fit, maxTreeScale)
             val drawW = pb.width * scale
@@ -70,15 +75,17 @@ object PageComposer {
             val tx = availLeft + (availW - drawW) / 2f - pb.left * scale
             val ty = availTop + (availH - drawH) / 2f - pb.top * scale
 
-            // Soft mat drop shadow behind poster
-            fill.color = 0x2223150A
-            val rect = RectF(
-                tx + pb.left * scale + 4f,
-                ty + pb.top * scale + 6f,
-                tx + pb.right * scale + 4f,
-                ty + pb.bottom * scale + 6f,
-            )
-            canvas.drawRect(rect, fill)
+            // Soft mat drop shadow behind poster (skipped on transparent PNG exports)
+            if (!isTransparent) {
+                fill.color = 0x2223150A
+                val rect = RectF(
+                    tx + pb.left * scale + 4f,
+                    ty + pb.top * scale + 6f,
+                    tx + pb.right * scale + 4f,
+                    ty + pb.bottom * scale + 6f,
+                )
+                canvas.drawRect(rect, fill)
+            }
 
             canvas.save()
             canvas.translate(tx, ty)

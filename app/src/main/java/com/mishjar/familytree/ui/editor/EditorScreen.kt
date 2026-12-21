@@ -137,6 +137,22 @@ import com.mishjar.familytree.ui.theme.MaleTeal
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.material.icons.outlined.AlignHorizontalCenter
+import androidx.compose.material.icons.outlined.AlignVerticalCenter
+import androidx.compose.material.icons.outlined.Code
+import androidx.compose.material.icons.outlined.FlipToBack
+import androidx.compose.material.icons.outlined.FlipToFront
+import androidx.compose.material.icons.outlined.GroupWork
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.LockOpen
+import androidx.compose.material.icons.outlined.RestartAlt
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.WarningAmber
+import com.mishjar.familytree.data.CanvasOps
+import com.mishjar.familytree.export.PaperSize
+import com.mishjar.familytree.tree.CanvasObjectGeometry
+import com.mishjar.familytree.tree.LayoutTransformApplier
 import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -160,13 +176,38 @@ fun EditorScreen(
         debouncedTreeRef.value = tree
     }
     val debouncedTree by debouncedTreeRef
-    // Build the layout off the main thread so opening or editing a large tree never
-    // freezes the UI; a transitional screen is shown until the first layout is ready.
-    val layoutState = remember(tree.id) { mutableStateOf<TreeLayout?>(null) }
-    LaunchedEffect(debouncedTree) {
-        layoutState.value = withContext(Dispatchers.Default) { TreeLayoutEngine.build(debouncedTree) }
+    // Structural layout cache: ONLY rebuilds off the main thread when structure/style changes.
+    // Pure visual moves/scales/rotations/colors NEVER trigger a full layout rebuild!
+    val structuralKey = remember(
+        debouncedTree.id,
+        debouncedTree.persons,
+        debouncedTree.rootPersonId,
+        debouncedTree.trunkPersonIds,
+        debouncedTree.trunkAncestors,
+        debouncedTree.style,
+        debouncedTree.hideFemales,
+        debouncedTree.design.nodeSizeScale,
+        debouncedTree.canvasAspect,
+    ) {
+        Triple(debouncedTree.id, debouncedTree.persons.hashCode(), debouncedTree.style) to
+            listOf(
+                debouncedTree.rootPersonId,
+                debouncedTree.trunkPersonIds,
+                debouncedTree.trunkAncestors,
+                debouncedTree.hideFemales,
+                debouncedTree.design.nodeSizeScale,
+                debouncedTree.canvasAspect,
+                debouncedTree.persons.size,
+            )
     }
-    val layout = layoutState.value
+    val baseLayoutState = remember(tree.id) { mutableStateOf<TreeLayout?>(null) }
+    LaunchedEffect(structuralKey) {
+        baseLayoutState.value = withContext(Dispatchers.Default) { TreeLayoutEngine.build(debouncedTree) }
+    }
+    val baseLayout = baseLayoutState.value
+    val layout = remember(baseLayout, tree.nodeTransforms, tree.branchControls) {
+        baseLayout?.let { LayoutTransformApplier.apply(it, tree.nodeTransforms, tree.branchControls) }
+    }
     val viewport = remember { TreeViewportState() }
     if (layout == null) {
         EditorLoadingScreen(title = tree.title, onBack = onBack)
@@ -187,8 +228,14 @@ fun EditorScreen(
     var showRename by remember { mutableStateOf(false) }
     var showDeleteTree by remember { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
-    var styleMenuOpen by remember { mutableStateOf(false) }
+    var showDesignStudio by remember { mutableStateOf(false) }
+    var showNodeStyleSheet by remember { mutableStateOf(false) }
     var moveMode by remember { mutableStateOf(false) }
+    var selectionMode by remember { mutableStateOf(CanvasSelectionMode.SINGLE_NODE) }
+    var selectedNodeIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var selectedPosterObjectId by remember { mutableStateOf<String?>(null) }
+    var dismissReadabilityWarning by remember { mutableStateOf(false) }
+    var pendingSvgSpec by remember { mutableStateOf<Pair<PaperSize?, Boolean>?>(null) }
     var hintVisible by rememberSaveable { mutableStateOf(true) }
     var focusPersonId by remember { mutableStateOf<String?>(null) }
     var isExporting by remember { mutableStateOf(false) }
@@ -285,6 +332,26 @@ fun EditorScreen(
                 }
                 isExporting = false
                 result.onSuccess { snack(context.getString(R.string.export_success_png)) }
+                    .onFailure { snack(context.getString(R.string.export_error)) }
+            }
+        }
+    }
+
+    val svgLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("image/svg+xml"),
+    ) { uri ->
+        val spec = pendingSvgSpec
+        pendingSvgSpec = null
+        if (uri != null) {
+            scope.launch {
+                isExporting = true
+                val result = runCatching {
+                    withContext(Dispatchers.IO) {
+                        TreeExporter.writeSvgToUri(context, uri, tree, layout, spec?.first, spec?.second ?: false)
+                    }
+                }
+                isExporting = false
+                result.onSuccess { snack("تم حفظ ملف SVG المتجه بنجاح") }
                     .onFailure { snack(context.getString(R.string.export_error)) }
             }
         }
@@ -456,6 +523,16 @@ fun EditorScreen(
                                 },
                             )
                             DropdownMenuItem(
+                                text = { Text("تصدير SVG متجه") },
+                                leadingIcon = { Icon(Icons.Outlined.Code, contentDescription = null) },
+                                enabled = !layout.isEmpty,
+                                onClick = {
+                                    menuOpen = false
+                                    pendingSvgSpec = null
+                                    svgLauncher.launch(TreeExporter.svgFileName(tree))
+                                },
+                            )
+                            DropdownMenuItem(
                                 text = {
                                     Text(
                                         stringResource(
@@ -540,25 +617,71 @@ fun EditorScreen(
                 )
             } else {
                 TreeCanvas(
-                    tree = debouncedTree,
                     layout = layout,
-                    selectedPersonId = selectedPersonId,
+                    tree = tree,
                     viewport = viewport,
-                    onPersonClick = { person ->
+                    selectedPersonId = selectedPersonId,
+                    onSelectPerson = { person ->
                         hintVisible = false
-                        selectedPersonId = person.id
+                        selectedPersonId = person?.id
                     },
-                    onBackgroundClick = { selectedPersonId = null },
+                    onFirstInteraction = { hintVisible = false },
                     moveMode = moveMode,
-                    onElementMoved = { key, dx, dy ->
-                        val existing = tree.posterMoves[key] ?: PosterMove()
+                    selectionMode = selectionMode,
+                    selectedNodeIds = selectedNodeIds,
+                    selectedPosterObjectId = selectedPosterObjectId,
+                    onSelectedNodeIdsChange = { selectedNodeIds = it },
+                    onSelectedPosterObjectChange = { selectedPosterObjectId = it },
+                    onCommitNodeTransform = { ids, dx, dy, scaleFactor, deltaDeg ->
+                        val cur = currentTreeState.value
                         commitTreeChange(
-                            tree.copy(
-                                posterMoves = tree.posterMoves + (key to PosterMove(existing.dx + dx, existing.dy + dy)),
-                            ),
+                            CanvasOps.applyCombinedTransform(cur, ids, dx, dy, scaleFactor, deltaDeg),
+                        )
+                    },
+                    onCommitPosterObject = { key, dx, dy, scaleFactor, deltaDeg ->
+                        val cur = currentTreeState.value
+                        commitTreeChange(
+                            CanvasOps.applyPosterObjectTransform(cur, key, dx, dy, scaleFactor, deltaDeg),
+                        )
+                    },
+                    onCommitBranchControl = { parentId, childId, dx, dy ->
+                        val cur = currentTreeState.value
+                        val prev = cur.branchControls[CanvasOps.branchKey(parentId, childId)] ?: PosterMove()
+                        commitTreeChange(
+                            CanvasOps.setBranchControl(cur, parentId, childId, prev.dx + dx, prev.dy + dy),
                         )
                     },
                 )
+
+                val warningMsg = layout.readabilityWarning
+                if (warningMsg != null && !dismissReadabilityWarning) {
+                    Surface(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 64.dp, start = 16.dp, end = 16.dp)
+                            .clickable {
+                                dismissReadabilityWarning = true
+                                showDesignStudio = true
+                            },
+                        shape = RoundedCornerShape(14.dp),
+                        color = Color(0xFFFFF3CD),
+                        border = BorderStroke(1.dp, Color(0xFFD6A428)),
+                        shadowElevation = 3.dp,
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Icons.Outlined.WarningAmber, contentDescription = null, tint = Color(0xFF9C6B00), modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = warningMsg,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFF6B4700),
+                            )
+                        }
+                    }
+                }
 
                 Column(
                     modifier = Modifier
@@ -567,68 +690,33 @@ fun EditorScreen(
                     horizontalAlignment = Alignment.End,
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Box {
-                        Surface(
-                            onClick = { styleMenuOpen = true },
-                            shape = RoundedCornerShape(20.dp),
-                            color = CardCream.copy(alpha = 0.94f),
-                            border = BorderStroke(1.dp, Gold.copy(alpha = 0.26f)),
-                            shadowElevation = 2.dp,
+                    Surface(
+                        onClick = { showDesignStudio = true },
+                        shape = RoundedCornerShape(20.dp),
+                        color = CardCream.copy(alpha = 0.94f),
+                        border = BorderStroke(1.dp, Gold.copy(alpha = 0.34f)),
+                        shadowElevation = 2.dp,
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Icon(Icons.Outlined.Palette, contentDescription = null, tint = DeepGreen, modifier = Modifier.size(15.dp))
-                                Spacer(Modifier.width(5.dp))
-                                Text(
-                                    text = when (tree.style) {
-                                        TreeStyle.MEADOW_SKY -> stringResource(R.string.style_meadow_sky)
-                                        TreeStyle.HERITAGE_GOLD, TreeStyle.CLASSIC_PARCHMENT -> stringResource(R.string.style_heritage_gold)
-                                        TreeStyle.INVERTED_PYRAMID -> stringResource(R.string.style_inverted_pyramid)
-                                        TreeStyle.GEOMETRIC_TREE -> stringResource(R.string.style_geometric_tree)
-                                        TreeStyle.RADIAL_RINGS -> stringResource(R.string.style_radial_rings)
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = DeepGreen,
-                                )
-                            }
-                        }
-                        DropdownMenu(
-                            expanded = styleMenuOpen,
-                            onDismissRequest = { styleMenuOpen = false },
-                            containerColor = CardCream,
-                        ) {
-                            listOf(
-                                TreeStyle.MEADOW_SKY to stringResource(R.string.style_meadow_sky),
-                                TreeStyle.HERITAGE_GOLD to stringResource(R.string.style_heritage_gold),
-                                TreeStyle.INVERTED_PYRAMID to stringResource(R.string.style_inverted_pyramid),
-                                TreeStyle.GEOMETRIC_TREE to stringResource(R.string.style_geometric_tree),
-                                TreeStyle.RADIAL_RINGS to stringResource(R.string.style_radial_rings),
-                            ).forEach { (styleOption, label) ->
-                                val isSelected = tree.style == styleOption ||
-                                    (styleOption == TreeStyle.HERITAGE_GOLD && tree.style == TreeStyle.CLASSIC_PARCHMENT)
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            text = label,
-                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                            color = if (isSelected) DeepGreen else Ink,
-                                        )
-                                    },
-                                    onClick = {
-                                        styleMenuOpen = false
-                                        if (tree.style != styleOption) {
-                                            commitTreeChange(tree.copy(style = styleOption))
-                                        }
-                                    },
-                                )
-                            }
+                            Icon(Icons.Outlined.Palette, contentDescription = null, tint = DeepGreen, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = "القوالب والتصميم",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = DeepGreen,
+                                fontWeight = FontWeight.Bold,
+                            )
                         }
                     }
 
                     Surface(
-                        onClick = { moveMode = !moveMode },
+                        onClick = {
+                            moveMode = !moveMode
+                            if (!moveMode) selectedNodeIds = emptySet()
+                        },
                         shape = RoundedCornerShape(20.dp),
                         color = if (moveMode) DeepGreen else CardCream.copy(alpha = 0.94f),
                         border = BorderStroke(1.dp, Gold.copy(alpha = 0.26f)),
@@ -731,6 +819,228 @@ fun EditorScreen(
                             style = MaterialTheme.typography.labelSmall,
                             color = InkFaint,
                         )
+                    }
+                }
+
+                if (moveMode) {
+                    val activeGroup = if (selectedNodeIds.size == 1) {
+                        CanvasOps.groupContaining(tree, selectedNodeIds.first())
+                    } else if (selectedNodeIds.size >= 2) {
+                        tree.groups.firstOrNull { g -> g.memberIds.toSet() == selectedNodeIds }
+                    } else null
+                    val hiddenCount = CanvasOps.hiddenCount(tree)
+                    val isPosterSelected = selectedPosterObjectId != null
+                    val isLockedSel = when {
+                        isPosterSelected -> tree.effectivePosterObject(selectedPosterObjectId!!).locked
+                        selectedNodeIds.isNotEmpty() -> selectedNodeIds.all { tree.nodeTransforms[it]?.locked == true }
+                        else -> false
+                    }
+                    Surface(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .navigationBarsPadding()
+                            .padding(horizontal = 12.dp, vertical = 74.dp),
+                        shape = RoundedCornerShape(18.dp),
+                        color = CardCream.copy(alpha = 0.96f),
+                        border = BorderStroke(1.dp, DeepGreen.copy(alpha = 0.30f)),
+                        shadowElevation = 4.dp,
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (isPosterSelected) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = GoldSoft.copy(alpha = 0.7f),
+                                ) {
+                                    Text(
+                                        CanvasObjectGeometry.labelFor(selectedPosterObjectId!!),
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = DeepGreen,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                            } else {
+                                listOf(
+                                    CanvasSelectionMode.SINGLE_NODE to "فرد",
+                                    CanvasSelectionMode.BRANCH_SUBTREE to "فرع",
+                                    CanvasSelectionMode.MULTI_SELECT to "متعدد",
+                                ).forEach { (mode, label) ->
+                                    StudioChip(label, selectionMode == mode) { selectionMode = mode }
+                                }
+                            }
+                            if (isPosterSelected || selectedNodeIds.isNotEmpty()) {
+                                // Lock / Unlock
+                                Surface(
+                                    onClick = {
+                                        val cur = currentTreeState.value
+                                        val next = if (isPosterSelected) {
+                                            CanvasOps.setPosterObjectLocked(cur, selectedPosterObjectId!!, !isLockedSel)
+                                        } else {
+                                            CanvasOps.setNodesLocked(cur, selectedNodeIds, !isLockedSel)
+                                        }
+                                        commitTreeChange(next, if (isLockedSel) "تم فك القفل" else "تم قفل العنصر")
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (isLockedSel) Color(0xFFFFE6A8) else CreamDeep,
+                                ) {
+                                    Icon(
+                                        if (isLockedSel) Icons.Outlined.Lock else Icons.Outlined.LockOpen,
+                                        contentDescription = if (isLockedSel) "فك القفل" else "قفل",
+                                        tint = DeepGreen,
+                                        modifier = Modifier.padding(6.dp).size(16.dp),
+                                    )
+                                }
+                                // Hide element
+                                Surface(
+                                    onClick = {
+                                        val cur = currentTreeState.value
+                                        val next = if (isPosterSelected) {
+                                            CanvasOps.setPosterObjectHidden(cur, selectedPosterObjectId!!, true)
+                                        } else {
+                                            CanvasOps.setNodesHidden(cur, selectedNodeIds, true)
+                                        }
+                                        selectedPosterObjectId = null
+                                        selectedNodeIds = emptySet()
+                                        commitTreeChange(next, "تم إخفاء العنصر")
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = CreamDeep,
+                                ) {
+                                    Icon(Icons.Outlined.VisibilityOff, contentDescription = "إخفاء", tint = DeepGreen, modifier = Modifier.padding(6.dp).size(16.dp))
+                                }
+                                // Bring Forward / Send Backward (z-order)
+                                Surface(
+                                    onClick = {
+                                        val cur = currentTreeState.value
+                                        val next = if (isPosterSelected) CanvasOps.shiftPosterObjectZ(cur, selectedPosterObjectId!!, 1)
+                                        else CanvasOps.shiftNodesZ(cur, selectedNodeIds, 1)
+                                        commitTreeChange(next, "تم التقديم للأمام")
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = CreamDeep,
+                                ) {
+                                    Icon(Icons.Outlined.FlipToFront, contentDescription = "للأمام", tint = DeepGreen, modifier = Modifier.padding(6.dp).size(16.dp))
+                                }
+                                Surface(
+                                    onClick = {
+                                        val cur = currentTreeState.value
+                                        val next = if (isPosterSelected) CanvasOps.shiftPosterObjectZ(cur, selectedPosterObjectId!!, -1)
+                                        else CanvasOps.shiftNodesZ(cur, selectedNodeIds, -1)
+                                        commitTreeChange(next, "تم الإرجاع للخلف")
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = CreamDeep,
+                                ) {
+                                    Icon(Icons.Outlined.FlipToBack, contentDescription = "للخلف", tint = DeepGreen, modifier = Modifier.padding(6.dp).size(16.dp))
+                                }
+                            }
+                            if (selectedNodeIds.isNotEmpty()) {
+                                Surface(
+                                    onClick = { showNodeStyleSheet = true },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = GoldSoft.copy(alpha = 0.6f),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Icon(Icons.Outlined.Tune, contentDescription = null, tint = DeepGreen, modifier = Modifier.size(15.dp))
+                                        Spacer(Modifier.width(3.dp))
+                                        Text("تنسيق", style = MaterialTheme.typography.labelSmall, color = DeepGreen, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                            if (activeGroup != null) {
+                                Surface(
+                                    onClick = { commitTreeChange(CanvasOps.ungroup(currentTreeState.value, activeGroup.id), "تم فك التجميع") },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = CreamDeep,
+                                ) {
+                                    Text("فك التجميع", modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp), style = MaterialTheme.typography.labelSmall, color = DeepGreen)
+                                }
+                            } else if (selectedNodeIds.size >= 2) {
+                                Surface(
+                                    onClick = { commitTreeChange(CanvasOps.createGroup(currentTreeState.value, selectedNodeIds), "تم تجميع العناصر") },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = DeepGreen.copy(alpha = 0.12f),
+                                ) {
+                                    Row(modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Icons.Outlined.GroupWork, contentDescription = null, tint = DeepGreen, modifier = Modifier.size(14.dp))
+                                        Spacer(Modifier.width(3.dp))
+                                        Text("تجميع", style = MaterialTheme.typography.labelSmall, color = DeepGreen)
+                                    }
+                                }
+                            }
+                            if (selectedNodeIds.size >= 2) {
+                                Surface(
+                                    onClick = { commitTreeChange(CanvasOps.alignNodesHorizontal(currentTreeState.value, layout, selectedNodeIds), "تمت المحاذاة أفقياً") },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = CreamDeep,
+                                ) {
+                                    Icon(Icons.Outlined.AlignVerticalCenter, contentDescription = "محاذاة أفقية", tint = DeepGreen, modifier = Modifier.padding(6.dp).size(16.dp))
+                                }
+                                Surface(
+                                    onClick = { commitTreeChange(CanvasOps.alignNodesVertical(currentTreeState.value, layout, selectedNodeIds), "تمت المحاذاة عمودياً") },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = CreamDeep,
+                                ) {
+                                    Icon(Icons.Outlined.AlignHorizontalCenter, contentDescription = "محاذاة عمودية", tint = DeepGreen, modifier = Modifier.padding(6.dp).size(16.dp))
+                                }
+                            }
+                            if (selectedNodeIds.size >= 3) {
+                                Surface(
+                                    onClick = { commitTreeChange(CanvasOps.distributeNodesHorizontal(currentTreeState.value, layout, selectedNodeIds), "تم التوزيع بالتساوي") },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = CreamDeep,
+                                ) {
+                                    Text("توزيع", modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp), style = MaterialTheme.typography.labelSmall, color = DeepGreen)
+                                }
+                            }
+                            if (hiddenCount > 0) {
+                                Surface(
+                                    onClick = { commitTreeChange(CanvasOps.showAllHidden(currentTreeState.value), "تم إظهار جميع العناصر المخفية") },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = GoldSoft.copy(alpha = 0.65f),
+                                ) {
+                                    Row(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Icons.Outlined.Visibility, contentDescription = null, tint = DeepGreen, modifier = Modifier.size(14.dp))
+                                        Spacer(Modifier.width(3.dp))
+                                        Text("إظهار ($hiddenCount)", style = MaterialTheme.typography.labelSmall, color = DeepGreen)
+                                    }
+                                }
+                            }
+                            if (isPosterSelected) {
+                                Surface(
+                                    onClick = { commitTreeChange(CanvasOps.resetPosterObject(currentTreeState.value, selectedPosterObjectId!!), "تمت إعادة الموضع") },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = CreamDeep,
+                                ) {
+                                    Icon(Icons.Outlined.RestartAlt, contentDescription = "إعادة العنصر", tint = DeepGreen, modifier = Modifier.padding(6.dp).size(16.dp))
+                                }
+                            } else if (selectedNodeIds.isNotEmpty()) {
+                                Surface(
+                                    onClick = { commitTreeChange(CanvasOps.resetNodeTransforms(currentTreeState.value, selectedNodeIds), "تمت إعادة الموضع") },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = CreamDeep,
+                                ) {
+                                    Icon(Icons.Outlined.RestartAlt, contentDescription = "إعادة المحدد", tint = DeepGreen, modifier = Modifier.padding(6.dp).size(16.dp))
+                                }
+                            } else if (tree.nodeTransforms.isNotEmpty() || tree.posterMoves.isNotEmpty() || tree.posterObjects.isNotEmpty() || tree.branchControls.isNotEmpty()) {
+                                Surface(
+                                    onClick = { commitTreeChange(CanvasOps.resetAllTransforms(currentTreeState.value), "تمت إعادة التوزيع التلقائي") },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = CreamDeep,
+                                ) {
+                                    Text("إعادة الكل", modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp), style = MaterialTheme.typography.labelSmall, color = DeepGreen)
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -954,6 +1264,7 @@ fun EditorScreen(
     if (showPrint) {
         PrintDialog(
             layout = layout,
+            tree = tree,
             onDismiss = { showPrint = false },
             onPrint = { options ->
                 showPrint = false
@@ -988,6 +1299,46 @@ fun EditorScreen(
                         snack(context.getString(R.string.export_error))
                     }
                 }
+            },
+            onSaveSvg = { paper, landscape ->
+                showPrint = false
+                pendingSvgSpec = paper to landscape
+                svgLauncher.launch(TreeExporter.svgFileName(tree))
+            },
+        )
+    }
+
+    if (showDesignStudio) {
+        DesignStudioSheet(
+            currentStyle = tree.style,
+            currentDesign = tree.design,
+            currentAspect = tree.canvasAspect,
+            onDismiss = { showDesignStudio = false },
+            onApplyTemplate = { newStyle ->
+                commitTreeChange(CanvasOps.applyTemplate(currentTreeState.value, newStyle), "تم تطبيق القالب")
+            },
+            onUpdateDesign = { newDesign ->
+                commitTreeChange(CanvasOps.updateDesign(currentTreeState.value, newDesign))
+            },
+            onUpdateAspect = { newAspect ->
+                dismissReadabilityWarning = false
+                commitTreeChange(CanvasOps.setCanvasAspect(currentTreeState.value, newAspect), "تم تحديث مقاس اللوحة")
+            },
+        )
+    }
+
+    if (showNodeStyleSheet && selectedNodeIds.isNotEmpty()) {
+        val sampleOverride = selectedNodeIds.firstOrNull()?.let { tree.nodeStyles[it] }
+        NodeStyleSheet(
+            count = selectedNodeIds.size,
+            initial = sampleOverride,
+            onDismiss = { showNodeStyleSheet = false },
+            onApply = { override ->
+                showNodeStyleSheet = false
+                commitTreeChange(
+                    CanvasOps.updateNodesStyle(tree, selectedNodeIds, override),
+                    "تم تحديث التنسيق",
+                )
             },
         )
     }

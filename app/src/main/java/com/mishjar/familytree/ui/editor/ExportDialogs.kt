@@ -1,12 +1,18 @@
 package com.mishjar.familytree.ui.editor
 
+import android.graphics.Bitmap
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -14,6 +20,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Info
@@ -29,6 +36,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -37,11 +45,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.mishjar.familytree.R
 import com.mishjar.familytree.data.FamilyTree
 import com.mishjar.familytree.export.PageSize
@@ -68,14 +81,30 @@ fun PrintDialog(
     onPrint: (PrintOptions) -> Unit,
     onSavePdf: (PrintOptions) -> Unit,
     onSharePdf: (PrintOptions) -> Unit,
+    tree: FamilyTree? = null,
+    onSaveSvg: ((PaperSize?, Boolean) -> Unit)? = null,
 ) {
-    var paper by remember { mutableStateOf(PaperSize.A2) }
-    // The poster design is portrait, so the printable page always stays portrait.
-    val landscape = false
+    val context = LocalContext.current
+    var paper by remember {
+        mutableStateOf(
+            if (layout.style.isHorizontal) PaperSize.CM_100x70 else PaperSize.A2,
+        )
+    }
+    var landscape by remember { mutableStateOf(layout.style.isHorizontal) }
 
     val recommended = remember(layout, landscape) { recommendPaper(layout, landscape) }
     val namePt = remember(layout, paper, landscape) { estimateNamePt(layout, paper, landscape) }
     val options = PrintOptions(paper = paper, landscape = landscape)
+
+    var previewBmp by remember { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(tree, layout, paper, landscape) {
+        if (tree != null) {
+            val rendered = withContext(Dispatchers.Default) {
+                runCatching { TreeExporter.renderPreviewBitmap(context, tree, layout, options, maxSidePx = 480) }.getOrNull()
+            }
+            previewBmp = rendered
+        }
+    }
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
@@ -113,21 +142,53 @@ fun PrintDialog(
                     }
                 }
 
-                Spacer(Modifier.height(20.dp))
+                if (previewBmp != null) {
+                    Spacer(Modifier.height(14.dp))
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        color = CreamDeep.copy(alpha = 0.6f),
+                        border = BorderStroke(1.dp, Divider),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(10.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Image(
+                                bitmap = previewBmp!!.asImageBitmap(),
+                                contentDescription = "معاينة الطباعة",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 200.dp),
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(16.dp))
                 Text(
                     text = stringResource(R.string.paper_size),
                     style = MaterialTheme.typography.titleSmall,
                     color = Ink,
                 )
                 Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
                     PaperSize.entries.forEach { size ->
                         PaperChip(
                             label = size.label,
                             selected = paper == size,
                             isRecommended = size == recommended,
-                            modifier = Modifier.weight(1f),
-                            onClick = { paper = size },
+                            modifier = Modifier.width(72.dp),
+                            onClick = {
+                                paper = size
+                                landscape = size == PaperSize.CM_100x70
+                            },
                         )
                     }
                 }
@@ -135,20 +196,26 @@ fun PrintDialog(
                 Text(
                     text = stringResource(
                         R.string.paper_dimensions,
-                        paper.widthMm.toInt().toString(),
-                        paper.heightMm.toInt().toString(),
+                        (if (landscape) paper.heightMm else paper.widthMm).toInt().toString(),
+                        (if (landscape) paper.widthMm else paper.heightMm).toInt().toString(),
                     ),
                     style = MaterialTheme.typography.labelSmall,
                     color = InkMuted,
                 )
 
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OrientationChoice(
                         label = stringResource(R.string.portrait),
-                        selected = true,
+                        selected = !landscape,
                         modifier = Modifier.weight(1f),
-                        onClick = {},
+                        onClick = { landscape = false },
+                    )
+                    OrientationChoice(
+                        label = "أفقي",
+                        selected = landscape,
+                        modifier = Modifier.weight(1f),
+                        onClick = { landscape = true },
                     )
                 }
 
@@ -232,6 +299,19 @@ fun PrintDialog(
                         Icon(Icons.Outlined.Share, contentDescription = null, tint = Gold, modifier = Modifier.size(17.dp))
                         Spacer(Modifier.width(5.dp))
                         Text(stringResource(R.string.share_pdf), color = Gold, style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+                if (onSaveSvg != null) {
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = { onSaveSvg(paper, landscape) },
+                        modifier = Modifier.fillMaxWidth().height(44.dp),
+                        shape = RoundedCornerShape(13.dp),
+                        border = BorderStroke(1.dp, DeepGreen.copy(alpha = 0.35f)),
+                    ) {
+                        Icon(Icons.Outlined.Code, contentDescription = null, tint = DeepGreen, modifier = Modifier.size(17.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("تصدير SVG متجه (للّوحات الكبيرة)", color = DeepGreen, style = MaterialTheme.typography.labelMedium)
                     }
                 }
                 Spacer(Modifier.height(6.dp))

@@ -841,6 +841,7 @@ object TidyTreeLayout {
                 val w = w0 + (w1 - w0) * t.toDouble().pow(1.35).toFloat()
                 wps += BranchWaypoint(x, mapY(x, y), w)
             }
+            val organicT = OrganicBranchRouter.edgeHash(parentId, childId) * 0.06f
             limbs += OakLimb(
                 waypoints = wps,
                 startDirX = null,
@@ -849,8 +850,8 @@ object TidyTreeLayout {
                 endDirY = null,
                 flare = flare,
                 softRoot = softRoot,
-                tension0 = 0.38f,
-                tension1 = 0.38f,
+                tension0 = (0.38f + organicT).coerceIn(0.30f, 0.48f),
+                tension1 = (0.38f - organicT * 0.8f).coerceIn(0.30f, 0.48f),
                 parentId = parentId,
                 childId = childId,
             )

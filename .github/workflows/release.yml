@@ -45,6 +45,17 @@ jobs:
               echo "keyPassword=$KEY_PASSWORD"
             } > keystore.properties
           fi
+      - name: Verify tag matches versionName
+        env:
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          EXPECTED="${TAG#v}"
+          ACTUAL=$(grep -oE 'versionName\s*=\s*"[^"]+"' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)"/\1/')
+          echo "Tag version: $EXPECTED | app/build.gradle.kts versionName: $ACTUAL"
+          if [ "$EXPECTED" != "$ACTUAL" ]; then
+            echo "::error::Tag ($TAG -> $EXPECTED) does not match app/build.gradle.kts versionName ($ACTUAL). Refusing to overwrite release with mismatched build."
+            exit 1
+          fi
       - name: Build APK
         run: |
           chmod +x gradlew
